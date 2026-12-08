@@ -1,11 +1,13 @@
 import Resolver from '@forge/resolver';
 import {
+  canonicalizeMechanism,
   evaluateWorkstationDrift,
   HUMAN_DECISION_NOTICE,
   MS_PER_DAY,
   WINDOW_DAYS,
 } from '../domain/driftEngine';
 import type { DriftEvaluationResult } from '../domain/types';
+import { userCanAccessProject } from '../services/atlassianClient';
 import {
   importExternalCmmsNearMiss,
   type CmmsIntakeEvaluationResult,
@@ -16,10 +18,12 @@ import {
   getActiveProjectKey,
   getPlantState,
   getWorkstationRecord,
+  setWorkstationRecord,
   toDriftEvaluationInput,
   type StorageMode,
   type WorkstationRecord,
 } from '../services/storage';
+import { hydrateLiveAtlassianSignals } from '../services/workstationService';
 import { extractUnreviewedChanges, type UnreviewedChangeSummary } from './shared';
 
 export interface NearMissChartPoint {
@@ -60,6 +64,14 @@ export interface SubmitExternalCmmsNearMissResponse {
   humanDecisionNotice: string;
 }
 
+export interface RecordEhsSignOffResponse {
+  workstationId: string;
+  signedOffAt: string;
+  evaluation: DriftEvaluationResult;
+  commandCenterData: CommandCenterData;
+  humanDecisionNotice: string;
+}
+
 interface DashboardExtensionContext {
   project?: { key?: string };
   projectKey?: string;
@@ -76,7 +88,7 @@ function aggregateBayChartData(record: WorkstationRecord, cutoffMs: number): Nea
     if (!Number.isFinite(reportedMs) || reportedMs < cutoffMs) {
       continue;
     }
-    const normalized = ticket.mechanism.trim().toLowerCase() || 'unspecified';
+    const normalized = canonicalizeMechanism(ticket.mechanism);
     mechanismCounts.set(normalized, (mechanismCounts.get(normalized) ?? 0) + 1);
   }
 
@@ -105,7 +117,12 @@ async function resolveProjectKey(req: {
     return fromPayload;
   }
 
-  return (await getActiveProjectKey()) ?? 'EHS';
+  const active = await getActiveProjectKey();
+  if (active) {
+    return active;
+  }
+
+  throw new Error('Unable to resolve Jira project key from context.');
 }
 
 async function buildCommandCenterData(
@@ -130,15 +147,18 @@ async function buildCommandCenterData(
   const chartData: NearMissChartPoint[] = [];
 
   for (const workstationId of plantState.bays) {
-    const record = await getWorkstationRecord(workstationId);
-    if (!record) {
+    const storedRecord = await getWorkstationRecord(workstationId, projectKey);
+    if (!storedRecord) {
       continue;
     }
 
+    const record = await hydrateLiveAtlassianSignals(storedRecord);
     const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(record, now));
     const unreviewedChanges = extractUnreviewedChanges(record);
-    const unreviewedMocLabels = unreviewedChanges.map(
-      (change) => change.code || change.issueKey || change.id,
+    const unreviewedMocLabels = unreviewedChanges.map((change) =>
+      change.issueKey && change.code && change.issueKey !== change.code
+        ? `${change.issueKey} (${change.code})`
+        : change.issueKey || change.code || change.id,
     );
 
     bays.push({
@@ -175,10 +195,10 @@ function validateCmmsInput(payload: unknown): ExternalCmmsNearMissInput {
   const workstationId =
     typeof record.workstationId === 'string' ? record.workstationId.trim() : '';
   const mechanism =
-    typeof record.mechanism === 'string' ? record.mechanism.trim().toLowerCase() : '';
+    typeof record.mechanism === 'string' ? canonicalizeMechanism(record.mechanism) : '';
   const summary = typeof record.summary === 'string' ? record.summary.trim() : '';
 
-  if (!workstationId || !mechanism || !summary) {
+  if (!workstationId || !mechanism || mechanism === 'unspecified' || !summary) {
     throw new Error(
       'Invalid CMMS near-miss input: workstationId, mechanism, and summary must be non-empty strings.',
     );
@@ -200,11 +220,17 @@ const resolver = new Resolver();
 
 resolver.define('getCommandCenterData', async (req): Promise<CommandCenterData> => {
   const projectKey = await resolveProjectKey(req);
+  if (!(await userCanAccessProject(projectKey))) {
+    throw new Error(`Access denied: you do not have permission to view project ${projectKey}.`);
+  }
   return buildCommandCenterData(projectKey);
 });
 
 resolver.define('seedDemoPlant', async (req): Promise<SeedDemoPlantResponse> => {
   const projectKey = await resolveProjectKey(req);
+  if (!(await userCanAccessProject(projectKey))) {
+    throw new Error(`Access denied: you do not have permission to seed project ${projectKey}.`);
+  }
   const seedResult = await seedAutoPressDemo(projectKey, {
     forceReset: Boolean(req.payload?.forceReset),
   });
@@ -220,6 +246,9 @@ resolver.define(
   'submitExternalCmmsNearMiss',
   async (req): Promise<SubmitExternalCmmsNearMissResponse> => {
     const projectKey = await resolveProjectKey(req);
+    if (!(await userCanAccessProject(projectKey))) {
+      throw new Error(`Access denied: you do not have permission to submit near-misses in ${projectKey}.`);
+    }
     const input = validateCmmsInput(req.payload);
     const evaluation = await importExternalCmmsNearMiss(projectKey, input);
     const commandCenterData = await buildCommandCenterData(projectKey);
@@ -232,5 +261,49 @@ resolver.define(
     };
   },
 );
+
+resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffResponse> => {
+  const projectKey = await resolveProjectKey(req);
+  if (!(await userCanAccessProject(projectKey))) {
+    throw new Error(`Access denied: you do not have permission to record EHS sign-off in ${projectKey}.`);
+  }
+
+  const workstationId =
+    typeof req.payload?.workstationId === 'string' ? req.payload.workstationId.trim() : '';
+  if (!workstationId) {
+    throw new Error('workstationId is required to record EHS sign-off.');
+  }
+
+  const record = await getWorkstationRecord(workstationId, projectKey);
+  if (!record) {
+    throw new Error(`Workstation "${workstationId}" was not found in project ${projectKey}.`);
+  }
+
+  const signedOffAt = new Date().toISOString();
+  const updatedRecord: WorkstationRecord = {
+    ...record,
+    sop: {
+      ...record.sop,
+      lastReviewedAt: signedOffAt,
+    },
+    changes: record.changes.map((change) => ({
+      ...change,
+      reviewedInSop: true,
+    })),
+  };
+
+  await setWorkstationRecord(updatedRecord);
+  const hydrated = await hydrateLiveAtlassianSignals(updatedRecord);
+  const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(hydrated));
+  const commandCenterData = await buildCommandCenterData(projectKey);
+
+  return {
+    workstationId: hydrated.workstationId,
+    signedOffAt,
+    evaluation,
+    commandCenterData,
+    humanDecisionNotice: HUMAN_DECISION_NOTICE,
+  };
+});
 
 export const handler = resolver.getDefinitions();

@@ -18,6 +18,52 @@ export const ISO_45001_CATALOG: Record<Iso45001Clause, string> = {
   '8.1.2': 'Eliminating hazards and reducing OH&S risks (Hierarchy of Controls)',
 };
 
+const MECHANISM_ALIASES: Record<string, string> = {
+  fluid_leak: 'fluid_leak',
+  hydraulic_leak: 'fluid_leak',
+  hydraulic_fluid_leak: 'fluid_leak',
+  oil_leak: 'fluid_leak',
+  coolant_leak: 'fluid_leak',
+  pinch_point: 'pinch_point',
+  crush: 'pinch_point',
+  entanglement: 'pinch_point',
+  electrical: 'electrical',
+  arc_flash: 'electrical',
+  shock: 'electrical',
+  ergonomic: 'ergonomic',
+  ergonomics: 'ergonomic',
+  strain: 'ergonomic',
+  lighting: 'lighting',
+  visibility: 'lighting',
+  housekeeping: 'housekeeping',
+  slip: 'housekeeping',
+  trip: 'housekeeping',
+  slip_trip: 'housekeeping',
+};
+
+export function canonicalizeMechanism(raw: string | undefined): string {
+  const cleaned = (raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[-/]+/g, ' ')
+    .replace(/\s+/g, ' ');
+  if (!cleaned) {
+    return 'unspecified';
+  }
+  const underscored = cleaned.replace(/\s+/g, '_');
+  const alias = MECHANISM_ALIASES[underscored];
+  if (alias) {
+    return alias;
+  }
+  if (cleaned.includes('leak') || cleaned.includes('spray') || cleaned.includes('weeping')) {
+    return 'fluid_leak';
+  }
+  if (cleaned.includes('pinch') || cleaned.includes('crush')) {
+    return 'pinch_point';
+  }
+  return underscored;
+}
+
 function toTimestampMs(value: string | Date): number {
   const ms = value instanceof Date ? value.getTime() : Date.parse(value);
   if (!Number.isFinite(ms)) {
@@ -86,7 +132,7 @@ export function evaluateWorkstationDrift(input: DriftEvaluationInput): DriftEval
   let hasHighEnergyOrLineStop = false;
 
   for (const ticket of recentTickets) {
-    const normalized = ticket.mechanism.trim().toLowerCase() || 'unspecified';
+    const normalized = canonicalizeMechanism(ticket.mechanism);
     mechanismCounts.set(normalized, (mechanismCounts.get(normalized) ?? 0) + 1);
     if (ticket.highEnergyOrLineStop) {
       hasHighEnergyOrLineStop = true;

@@ -29,12 +29,16 @@ import ForgeReconciler, {
 import type {
   CommandCenterBaySummary,
   CommandCenterData,
+  RecordEhsSignOffResponse,
   SeedDemoPlantResponse,
   SubmitExternalCmmsNearMissResponse,
 } from '../resolvers/dashboard';
 import {
+  buildWhyThisScore,
   cardBoxStyle,
   FALLBACK_HUMAN_DECISION_NOTICE,
+  formatStorageModeLabel,
+  formatTierLabel,
   getTierLozengeAppearance,
   invokeResolver,
   type SelectOption,
@@ -47,28 +51,31 @@ const DEFAULT_BAY_OPTIONS: SelectOption[] = [
 ];
 
 const MECHANISM_OPTIONS: SelectOption[] = [
-  { label: 'fluid_leak', value: 'fluid_leak' },
-  { label: 'pinch_point', value: 'pinch_point' },
-  { label: 'electrical', value: 'electrical' },
-  { label: 'ergonomic', value: 'ergonomic' },
-  { label: 'lighting', value: 'lighting' },
-  { label: 'housekeeping', value: 'housekeeping' },
-  { label: 'other', value: 'other' },
+  { label: 'Fluid / Hydraulic Leak', value: 'fluid_leak' },
+  { label: 'Pinch Point / Crush', value: 'pinch_point' },
+  { label: 'Electrical Hazard', value: 'electrical' },
+  { label: 'Ergonomic Strain', value: 'ergonomic' },
+  { label: 'Lighting / Visibility', value: 'lighting' },
+  { label: 'Housekeeping / Slip-Trip', value: 'housekeeping' },
+  { label: 'Other', value: 'other' },
 ];
 
 const SCORECARD_HEAD: NonNullable<DynamicTableProps['head']> = {
   cells: [
     { key: 'workstation', content: 'Workstation' },
-    { key: 'scoreTier', content: 'Score & Tier' },
-    { key: 'driftConfirmed', content: 'Drift Confirmed' },
-    { key: 'mocFlag', content: 'Unreviewed MoC Flag' },
-    { key: 'sopAge', content: 'SOP Age (days)' },
+    { key: 'scoreTier', content: 'Score & Status' },
+    { key: 'whyScore', content: 'Why This Score' },
+    { key: 'mocFlag', content: 'Pending Equipment Changes' },
+    { key: 'sopAge', content: 'SOP Age' },
     { key: 'isoClauses', content: 'ISO 45001 Clauses' },
+    { key: 'signOff', content: 'EHS Sign-Off' },
   ],
 };
 
 function buildScorecardRows(
   bays: CommandCenterBaySummary[],
+  onRequestSignOff: (workstationId: string) => void,
+  signingOffBay: string | null,
 ): NonNullable<DynamicTableProps['rows']> {
   return bays.map((bay) => {
     const { evaluation, unreviewedMocLabels } = bay;
@@ -90,18 +97,14 @@ function buildScorecardRows(
             <Inline space="space.100" alignBlock="center">
               <Text weight="bold">{`${evaluation.score} / 100`}</Text>
               <Lozenge appearance={getTierLozengeAppearance(evaluation.tier)}>
-                {evaluation.tier}
+                {formatTierLabel(evaluation.tier)}
               </Lozenge>
             </Inline>
           ),
         },
         {
-          key: `${bay.workstationId}-confirmed`,
-          content: (
-            <Lozenge appearance={evaluation.driftConfirmed ? 'removed' : 'default'}>
-              {evaluation.driftConfirmed ? 'Yes' : 'No'}
-            </Lozenge>
-          ),
+          key: `${bay.workstationId}-why`,
+          content: <Text size="small">{buildWhyThisScore(evaluation).replace(/^Why this score:\s*/, '')}</Text>,
         },
         {
           key: `${bay.workstationId}-moc`,
@@ -119,6 +122,18 @@ function buildScorecardRows(
         {
           key: `${bay.workstationId}-iso`,
           content: clausesText,
+        },
+        {
+          key: `${bay.workstationId}-signoff`,
+          content: (
+            <Button
+              appearance="subtle"
+              isDisabled={signingOffBay !== null}
+              onClick={() => onRequestSignOff(bay.workstationId)}
+            >
+              Record Sign-Off
+            </Button>
+          ),
         },
       ],
     };
@@ -150,6 +165,10 @@ const SafetyCommandCenter = () => {
   const [cmmsSuccessNotice, setCmmsSuccessNotice] =
     useState<SubmitExternalCmmsNearMissResponse | null>(null);
 
+  const [signOffModalBay, setSignOffModalBay] = useState<string | null>(null);
+  const [signingOffBay, setSigningOffBay] = useState<string | null>(null);
+  const [signOffSuccess, setSignOffSuccess] = useState<RecordEhsSignOffResponse | null>(null);
+
   const loadDashboard = async () => {
     setLoading(true);
     setErrorMessage(null);
@@ -174,6 +193,7 @@ const SafetyCommandCenter = () => {
     setErrorMessage(null);
     setSeedFeedback(null);
     setCmmsSuccessNotice(null);
+    setSignOffSuccess(null);
 
     try {
       const response = await invokeResolver<SeedDemoPlantResponse>('seedDemoPlant', {
@@ -184,14 +204,14 @@ const SafetyCommandCenter = () => {
       if (response.seedStatus === 'already_seeded') {
         setSeedFeedback({
           appearance: 'information',
-          title: 'Demo Plant Already Seeded (Idempotent)',
-          message: `AutoPress Mfg. bays are already seeded in project ${response.projectKey}. Use "Reset Demo Data" to recreate fresh demo tickets and scores.`,
+          title: 'Demo Plant Already Seeded',
+          message: `AutoPress Mfg. bays are already seeded in project ${response.projectKey}. Use "Reset Demo Data" to restore baseline scores.`,
         });
       } else {
         setSeedFeedback({
           appearance: 'success',
           title: forceReset ? 'Demo Plant Reset Complete' : '3-Bay Demo Plant Seeded',
-          message: `Initialized BAY-04-PRESS, BAY-07-ASSY, and BAY-02-WELD in project ${response.projectKey} (${response.storageMode}).`,
+          message: `Initialized BAY-04-PRESS, BAY-07-ASSY, and BAY-02-WELD in project ${response.projectKey} (${formatStorageModeLabel(response.storageMode)}).`,
         });
       }
     } catch (err) {
@@ -251,6 +271,29 @@ const SafetyCommandCenter = () => {
     }
   };
 
+  const handleConfirmEhsSignOff = async () => {
+    if (!signOffModalBay) {
+      return;
+    }
+    const targetBay = signOffModalBay;
+    setSigningOffBay(targetBay);
+    setErrorMessage(null);
+    try {
+      const response = await invokeResolver<RecordEhsSignOffResponse>('recordEhsSignOff', {
+        workstationId: targetBay,
+      });
+      setData(response.commandCenterData);
+      setSignOffSuccess(response);
+      setSignOffModalBay(null);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : `Failed to record EHS sign-off for ${targetBay}.`,
+      );
+    } finally {
+      setSigningOffBay(null);
+    }
+  };
+
   if (loading && !data) {
     return (
       <Stack space="space.200">
@@ -281,7 +324,7 @@ const SafetyCommandCenter = () => {
         <Inline space="space.100" alignBlock="center" shouldWrap>
           {data ? <Lozenge appearance="inprogress">{`Project: ${data.projectKey}`}</Lozenge> : null}
           <Lozenge appearance={isFallbackStorage ? 'moved' : 'success'}>
-            {isFallbackStorage ? 'KVS_FALLBACK_NO_CONFLUENCE (Jira-Only)' : 'CONFLUENCE'}
+            {formatStorageModeLabel(storageMode)}
           </Lozenge>
         </Inline>
       </Inline>
@@ -292,8 +335,8 @@ const SafetyCommandCenter = () => {
           <Text size="small">
             {data?.seeded
               ? isFallbackStorage
-                ? 'Storage Mode: Jira-only Forge KVS fallback active (Confluence space unavailable). SOP baselines and redline drafts persist in KVS.'
-                : 'Storage Mode: Live Confluence SOP storage connected alongside Forge KVS telemetry.'
+                ? 'Storage Status: Jira-only mode active (no accessible Confluence space). SOP baselines and draft redlines persist in Forge storage.'
+                : 'Storage Status: Live Confluence SOP storage connected alongside live Jira near-miss telemetry.'
               : 'Plant status: Not yet seeded for this Jira project. Seed the 3-bay demo plant below to run live drift evaluations.'}
           </Text>
         </Stack>
@@ -351,11 +394,25 @@ const SafetyCommandCenter = () => {
         >
           <Stack space="space.050">
             <Text>
-              {`${cmmsSuccessNotice.evaluation.workstationId} recomputed deterministically: ${cmmsSuccessNotice.evaluation.score} / 100 (${cmmsSuccessNotice.evaluation.tier}, Drift Confirmed: ${
+              {`${cmmsSuccessNotice.evaluation.workstationId} recomputed: ${cmmsSuccessNotice.evaluation.score} / 100 (${formatTierLabel(cmmsSuccessNotice.evaluation.tier)}, Drift Confirmed: ${
                 cmmsSuccessNotice.evaluation.driftConfirmed ? 'Yes' : 'No'
               }).`}
             </Text>
             <Text size="small">{cmmsSuccessNotice.humanDecisionNotice}</Text>
+          </Stack>
+        </SectionMessage>
+      ) : null}
+
+      {signOffSuccess ? (
+        <SectionMessage
+          appearance="success"
+          title={`EHS SOP Sign-Off Recorded (${signOffSuccess.workstationId})`}
+        >
+          <Stack space="space.050">
+            <Text>
+              {`SOP review date updated and pending equipment changes marked reviewed. New drift score: ${signOffSuccess.evaluation.score} / 100 (${formatTierLabel(signOffSuccess.evaluation.tier)}).`}
+            </Text>
+            <Text size="small">{signOffSuccess.humanDecisionNotice}</Text>
           </Stack>
         </SectionMessage>
       ) : null}
@@ -368,7 +425,7 @@ const SafetyCommandCenter = () => {
             yAccessor="count"
             colorAccessor="mechanism"
             title="30-Day Near-Miss Distribution by Workstation"
-            subtitle="Stacked by normalized hazard mechanism (Jira + External CMMS intake)"
+            subtitle="Stacked by canonical hazard mechanism (Live Jira + External CMMS intake)"
             height={320}
             showBorder={false}
           />
@@ -387,7 +444,7 @@ const SafetyCommandCenter = () => {
           <Heading size="medium">Bay-by-Bay SOP Drift Scorecard</Heading>
           <DynamicTable
             head={SCORECARD_HEAD}
-            rows={buildScorecardRows(data?.bays ?? [])}
+            rows={buildScorecardRows(data?.bays ?? [], setSignOffModalBay, signingOffBay)}
             emptyView={
               <Text color="color.text.subtle">
                 Seed the 3-bay AutoPress Mfg. demo plant to view live deterministic drift scores.
@@ -485,6 +542,45 @@ const SafetyCommandCenter = () => {
                 onClick={() => void handleSubmitCmms()}
               >
                 Submit CMMS Near-Miss
+              </LoadingButton>
+            </ModalFooter>
+          </Modal>
+        ) : null}
+      </ModalTransition>
+
+      <ModalTransition>
+        {signOffModalBay ? (
+          <Modal onClose={() => setSignOffModalBay(null)} width="small">
+            <ModalHeader>
+              <ModalTitle>{`Record Qualified EHS Sign-Off — ${signOffModalBay}`}</ModalTitle>
+            </ModalHeader>
+            <ModalBody>
+              <Stack space="space.100">
+                <Text>
+                  Confirm that a qualified EHS engineer has reviewed and published the updated SOP
+                  and verified all pending post-SOP equipment changes for this bay.
+                </Text>
+                <Text size="small" color="color.text.subtle">
+                  This human-only action updates the SOP review timestamp and marks pending
+                  Management of Change items as reviewed. Physical LOTO verification remains
+                  required before production restart.
+                </Text>
+              </Stack>
+            </ModalBody>
+            <ModalFooter>
+              <Button
+                appearance="subtle"
+                isDisabled={signingOffBay !== null}
+                onClick={() => setSignOffModalBay(null)}
+              >
+                Cancel
+              </Button>
+              <LoadingButton
+                appearance="primary"
+                isLoading={signingOffBay === signOffModalBay}
+                onClick={() => void handleConfirmEhsSignOff()}
+              >
+                Confirm EHS Sign-Off
               </LoadingButton>
             </ModalFooter>
           </Modal>

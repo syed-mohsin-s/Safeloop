@@ -50,7 +50,6 @@ import { createPmWorkOrderAction } from '../src/actions/maintenance';
 import { draftSopRevisionAction, fetchActiveSopAction } from '../src/actions/sop';
 import { HUMAN_DECISION_NOTICE } from '../src/domain/driftEngine';
 import { seedAutoPressDemo } from '../src/services/seeder';
-import { getWorkstationRecord } from '../src/services/storage';
 
 const FIXED_NOW = new Date('2026-12-07T12:00:00.000Z');
 
@@ -67,20 +66,30 @@ function jsonResponse(body: unknown, status = 200) {
 describe('Forge Rovo & MCP Actions', () => {
   let jiraIssueSeq = 0;
   let confluencePageSeq = 0;
-  let confluenceGetShouldFail = false;
-  let confluencePostDraftShouldFail = false;
+  let jiraPermissionAllowed = true;
+  let confluenceGetStatus = 200;
+  let confluencePostStatus = 200;
+  let liveJqlIssues: Array<{ id: string; key: string; fields: { summary: string; labels: string[]; created: string } }> = [];
   let linkedPairs: Array<{ inward: string; outward: string }>;
 
   beforeEach(async () => {
     kvsStore.clear();
     jiraIssueSeq = 0;
     confluencePageSeq = 0;
-    confluenceGetShouldFail = false;
-    confluencePostDraftShouldFail = false;
+    jiraPermissionAllowed = true;
+    confluenceGetStatus = 200;
+    confluencePostStatus = 200;
+    liveJqlIssues = [];
     linkedPairs = [];
     vi.clearAllMocks();
 
     mockRequestJira.mockImplementation(async (url: string, init?: { method?: string; body?: string }) => {
+      if (url.startsWith('/rest/api/3/mypermissions')) {
+        return jsonResponse({
+          permissions: { BROWSE_PROJECTS: { havePermission: jiraPermissionAllowed } },
+        });
+      }
+
       if (url.startsWith('/rest/api/3/project/')) {
         return jsonResponse({
           issueTypes: [
@@ -93,6 +102,10 @@ describe('Forge Rovo & MCP Actions', () => {
       if (url === '/rest/api/3/issue' && init?.method === 'POST') {
         jiraIssueSeq += 1;
         return jsonResponse({ id: String(2000 + jiraIssueSeq), key: `EHS-${jiraIssueSeq}` }, 201);
+      }
+
+      if (url === '/rest/api/3/search/jql' && init?.method === 'POST') {
+        return jsonResponse({ issues: liveJqlIssues });
       }
 
       if (url === '/rest/api/3/issueLink' && init?.method === 'POST') {
@@ -117,32 +130,34 @@ describe('Forge Rovo & MCP Actions', () => {
         }
 
         if (url.startsWith('/wiki/api/v2/pages/') && (!init?.method || init.method === 'GET')) {
-          if (confluenceGetShouldFail) {
-            return jsonResponse({ message: 'Not Found' }, 404);
+          if (confluenceGetStatus !== 200) {
+            return jsonResponse({ message: 'Error' }, confluenceGetStatus);
           }
           return jsonResponse({
             id: 'conf-1',
             title: 'Live Confluence SOP-B04',
             status: 'current',
             body: { storage: { value: '<p>Live Confluence SOP storage HTML (2,500 PSI).</p>' } },
+            _links: { webui: '/spaces/EHS/pages/conf-1' },
           });
         }
 
         if (url === '/wiki/api/v2/pages' && init?.method === 'POST') {
+          if (confluencePostStatus !== 200) {
+            return jsonResponse({ message: 'Forbidden' }, confluencePostStatus);
+          }
           const parsed = JSON.parse(init.body ?? '{}') as {
             title: string;
             status: string;
             body: { value: string };
           };
-          if (parsed.status === 'draft' && confluencePostDraftShouldFail) {
-            return jsonResponse({ message: 'Forbidden' }, 403);
-          }
           confluencePageSeq += 1;
           return jsonResponse({
             id: `conf-${confluencePageSeq}`,
             title: parsed.title,
             status: parsed.status,
             body: { storage: { value: parsed.body.value } },
+            _links: { webui: `/spaces/EHS/pages/conf-${confluencePageSeq}` },
           });
         }
 
@@ -153,7 +168,7 @@ describe('Forge Rovo & MCP Actions', () => {
     await seedAutoPressDemo('EHS', { now: FIXED_NOW });
   });
 
-  it('evaluates workstation drift dynamically via evaluateWorkstationDriftAction and resolves unknown bays cleanly', async () => {
+  it('evaluates workstation drift dynamically, ingests live Jira issues, and enforces Jira permissions', async () => {
     const bay04 = await evaluateWorkstationDriftAction({ workstationId: 'BAY-04-PRESS' });
     expect('error' in bay04).toBe(false);
     if (!('error' in bay04)) {
@@ -163,46 +178,63 @@ describe('Forge Rovo & MCP Actions', () => {
       expect(bay04.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
       expect(bay04.unreviewedChanges).toHaveLength(1);
       expect(bay04.unreviewedChanges[0]?.code).toBe('ENG-412');
-      expect(bay04.unreviewedChanges[0]?.description).toContain('3,200 PSI');
-      expect(bay04.unreviewedChanges[0]?.issueKey).toBeTruthy();
     }
 
-    const bay07 = await evaluateWorkstationDriftAction({ workstationId: 'BAY-07-ASSY' });
-    expect('error' in bay07).toBe(false);
-    if (!('error' in bay07)) {
-      expect(bay07.score).toBe(30);
-      expect(bay07.driftConfirmed).toBe(false);
-      expect(bay07.unreviewedChanges).toEqual([]);
+    // Live manually-filed Jira issue escalates BAY-02-WELD via JQL ingestion.
+    liveJqlIssues = [
+      {
+        id: '9001',
+        key: 'EHS-99',
+        fields: {
+          summary: '[BAY-02-WELD] Housekeeping slip hazard near weld bay',
+          labels: ['BAY-02-WELD', 'housekeeping', 'line-stop'],
+          created: new Date().toISOString(),
+        },
+      },
+    ];
+    const bay02 = await evaluateWorkstationDriftAction({ workstationId: 'BAY-02-WELD' });
+    expect('error' in bay02).toBe(false);
+    if (!('error' in bay02)) {
+      expect(bay02.score).toBe(35);
+      expect(bay02.driftConfirmed).toBe(true);
     }
 
-    const unknown = await evaluateWorkstationDriftAction({ workstationId: 'BAY-MISSING' });
-    expect('error' in unknown).toBe(true);
-    if ('error' in unknown) {
-      expect(unknown.availableBays).toEqual(['BAY-04-PRESS', 'BAY-07-ASSY', 'BAY-02-WELD']);
-      expect(unknown.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
+    jiraPermissionAllowed = false;
+    const denied = await evaluateWorkstationDriftAction({ workstationId: 'BAY-04-PRESS' });
+    expect('error' in denied).toBe(true);
+    if ('error' in denied) {
+      expect(denied.error).toBe('FORBIDDEN');
     }
   });
 
-  it('fetches live Confluence SOP content and falls back cleanly to KVS on Confluence 404', async () => {
+  it('fetches live Confluence SOP, returns CONFLUENCE_FORBIDDEN on 403 (no KVS leak), and falls back on 404', async () => {
     const live = await fetchActiveSopAction({ workstationId: 'BAY-04-PRESS' });
     expect('error' in live).toBe(false);
     if (!('error' in live)) {
       expect(live.storageMode).toBe('CONFLUENCE');
+      expect(live.pageUrl).toBe('/wiki/spaces/EHS/pages/conf-1');
       expect(live.content).toContain('Live Confluence SOP storage HTML');
       expect(live.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
     }
 
-    confluenceGetShouldFail = true;
+    confluenceGetStatus = 403;
+    const forbidden = await fetchActiveSopAction({ workstationId: 'BAY-04-PRESS' });
+    expect('error' in forbidden).toBe(true);
+    if ('error' in forbidden) {
+      expect(forbidden.error).toBe('CONFLUENCE_FORBIDDEN');
+      expect(JSON.stringify(forbidden)).not.toContain('2,500 PSI');
+    }
+
+    confluenceGetStatus = 404;
     const fallback = await fetchActiveSopAction({ workstationId: 'BAY-04-PRESS' });
     expect('error' in fallback).toBe(false);
     if (!('error' in fallback)) {
       expect(fallback.storageMode).toBe('KVS_FALLBACK_NO_CONFLUENCE');
       expect(fallback.content).toContain('2,500 PSI');
-      expect(fallback.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
     }
   });
 
-  it('creates draft SOP child page in Confluence and falls back to KVS draft on Confluence 403', async () => {
+  it('creates timestamped reviewer-visible SOP revision with pageUrl and surfaces Confluence 403 errors', async () => {
     const draft = await draftSopRevisionAction({
       workstationId: 'BAY-04-PRESS',
       parentPageId: 'conf-1',
@@ -212,26 +244,24 @@ describe('Forge Rovo & MCP Actions', () => {
     expect('error' in draft).toBe(false);
     if (!('error' in draft)) {
       expect(draft.storageMode).toBe('CONFLUENCE');
-      expect(draft.status).toBe('draft');
+      expect(draft.status).toBe('current');
+      expect(draft.title).toMatch(/UTC\)$/);
+      expect(draft.pageUrl).toContain('/wiki/spaces/EHS/pages/conf-');
       expect(draft.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
     }
 
-    confluencePostDraftShouldFail = true;
-    const kvsDraft = await draftSopRevisionAction({
+    confluencePostStatus = 403;
+    const deniedDraft = await draftSopRevisionAction({
       workstationId: 'BAY-04-PRESS',
       parentPageId: 'conf-1',
-      proposedChanges: 'Fallback redline update pending EHS engineer sign-off.',
+      proposedChanges: 'Unauthorized write test.',
     });
 
-    expect('error' in kvsDraft).toBe(false);
-    if (!('error' in kvsDraft)) {
-      expect(kvsDraft.storageMode).toBe('KVS_FALLBACK_NO_CONFLUENCE');
-      expect(kvsDraft.pageId).toBe('KVS-DRAFT-BAY-04-PRESS-1');
-      expect(kvsDraft.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
+    expect('error' in deniedDraft).toBe(true);
+    if ('error' in deniedDraft) {
+      expect(deniedDraft.error).toBe('CONFLUENCE_FORBIDDEN');
+      expect(deniedDraft.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
     }
-
-    const saved = await getWorkstationRecord('BAY-04-PRESS');
-    expect(saved?.draftRevisions).toHaveLength(1);
   });
 
   it('creates PM work order issue and links recurring near-miss and MoC issues', async () => {

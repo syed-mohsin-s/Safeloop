@@ -51,14 +51,19 @@ export interface PlantSeedState {
   bays: string[];
 }
 
+export interface IssueWorkstationMapping {
+  projectKey: string;
+  workstationId: string;
+}
+
 export const ACTIVE_PROJECT_KEY = 'plant:activeProjectKey';
 
 export function plantStateKey(projectKey: string): string {
   return `plant:${projectKey}:state`;
 }
 
-export function workstationKey(workstationId: string): string {
-  return `workstation:${workstationId}`;
+export function workstationKey(projectKey: string, workstationId: string): string {
+  return `plant:${projectKey}:workstation:${workstationId}`;
 }
 
 export function issueLookupKey(issueKey: string): string {
@@ -83,27 +88,56 @@ export async function setActiveProjectKey(projectKey: string): Promise<void> {
 
 export async function getWorkstationRecord(
   workstationId: string,
+  projectKey?: string,
 ): Promise<WorkstationRecord | undefined> {
-  return kvs.get<WorkstationRecord>(workstationKey(workstationId));
+  const resolvedProjectKey = projectKey?.trim() || (await getActiveProjectKey());
+  if (!resolvedProjectKey) {
+    return undefined;
+  }
+  return kvs.get<WorkstationRecord>(workstationKey(resolvedProjectKey, workstationId));
 }
 
 export async function setWorkstationRecord(record: WorkstationRecord): Promise<void> {
-  await kvs.set(workstationKey(record.workstationId), record);
+  await kvs.set(workstationKey(record.projectKey, record.workstationId), record);
+}
+
+export async function getIssueWorkstationMapping(
+  issueKey: string,
+): Promise<IssueWorkstationMapping | undefined> {
+  const raw = await kvs.get<IssueWorkstationMapping | string>(issueLookupKey(issueKey));
+  if (!raw) {
+    return undefined;
+  }
+  if (typeof raw === 'string') {
+    const activeProject = await getActiveProjectKey();
+    return activeProject ? { projectKey: activeProject, workstationId: raw } : undefined;
+  }
+  return raw;
 }
 
 export async function getWorkstationIdByIssueKey(issueKey: string): Promise<string | undefined> {
-  return kvs.get<string>(issueLookupKey(issueKey));
+  const mapping = await getIssueWorkstationMapping(issueKey);
+  return mapping?.workstationId;
 }
 
 export async function setIssueWorkstationMapping(
   issueKey: string,
   workstationId: string,
+  projectKey?: string,
 ): Promise<void> {
+  const resolvedProjectKey = projectKey?.trim() || (await getActiveProjectKey()) || '';
+  if (resolvedProjectKey) {
+    await kvs.set(issueLookupKey(issueKey), {
+      projectKey: resolvedProjectKey,
+      workstationId,
+    } satisfies IssueWorkstationMapping);
+    return;
+  }
   await kvs.set(issueLookupKey(issueKey), workstationId);
 }
 
 export async function listSeededWorkstationIds(projectKey?: string): Promise<string[]> {
-  const resolvedProjectKey = projectKey ?? (await getActiveProjectKey());
+  const resolvedProjectKey = projectKey?.trim() || (await getActiveProjectKey());
   if (!resolvedProjectKey) {
     return [];
   }

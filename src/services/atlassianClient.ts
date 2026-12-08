@@ -35,6 +35,7 @@ export interface JiraSearchResultIssue {
   fields?: {
     summary?: string;
     labels?: string[];
+    created?: string;
   };
 }
 
@@ -49,6 +50,8 @@ export interface ConfluencePageResult {
   title: string;
   status: string;
   bodyHtml: string;
+  lastUpdatedAt?: string;
+  webUiPath?: string;
 }
 
 export type ConfluenceProbeResult<T> =
@@ -90,6 +93,54 @@ export function selectPreferredIssueType(issueTypes: JiraIssueTypeOption[]): Jir
   }
 
   return nonSubtasks[0]!;
+}
+
+export async function userCanAccessProject(projectKey: string): Promise<boolean> {
+  try {
+    const response = await api
+      .asUser()
+      .requestJira(
+        route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=BROWSE_PROJECTS`,
+        { headers: { Accept: 'application/json' } },
+      );
+
+    if (response.ok) {
+      const data = (await response.json()) as {
+        permissions?: { BROWSE_PROJECTS?: { havePermission?: boolean } };
+      };
+      return Boolean(data.permissions?.BROWSE_PROJECTS?.havePermission);
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return false;
+    }
+
+    // Fallback check against project endpoint if mypermissions is unavailable.
+    const projectResp = await api.asUser().requestJira(route`/rest/api/3/project/${projectKey}`, {
+      headers: { Accept: 'application/json' },
+    });
+    return projectResp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function getJiraIssue(issueKey: string): Promise<JiraSearchResultIssue | null> {
+  try {
+    const response = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/issue/${issueKey}?fields=summary,labels,created`, {
+        headers: { Accept: 'application/json' },
+      });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    return (await response.json()) as JiraSearchResultIssue;
+  } catch {
+    return null;
+  }
 }
 
 export async function getProjectIssueType(projectKey: string): Promise<JiraIssueTypeOption> {
@@ -170,7 +221,7 @@ export async function searchJiraIssuesByJql(
     body: JSON.stringify({
       jql,
       maxResults,
-      fields: ['summary', 'labels'],
+      fields: ['summary', 'labels', 'created'],
     }),
   });
 
@@ -234,6 +285,8 @@ export async function getConfluencePage(
       title: string;
       status?: string;
       body?: { storage?: { value?: string } };
+      version?: { createdAt?: string };
+      _links?: { webui?: string };
     };
 
     return {
@@ -243,6 +296,8 @@ export async function getConfluencePage(
         title: page.title,
         status: page.status ?? 'current',
         bodyHtml: page.body?.storage?.value ?? '',
+        ...(page.version?.createdAt ? { lastUpdatedAt: page.version.createdAt } : {}),
+        ...(page._links?.webui ? { webUiPath: page._links.webui } : {}),
       },
     };
   } catch (error) {
@@ -276,6 +331,8 @@ export async function findConfluencePageByTitle(
         title: string;
         status?: string;
         body?: { storage?: { value?: string } };
+        version?: { createdAt?: string };
+        _links?: { webui?: string };
       }>;
     };
 
@@ -293,6 +350,8 @@ export async function findConfluencePageByTitle(
         title: match.title,
         status: match.status ?? 'current',
         bodyHtml: match.body?.storage?.value ?? '',
+        ...(match.version?.createdAt ? { lastUpdatedAt: match.version.createdAt } : {}),
+        ...(match._links?.webui ? { webUiPath: match._links.webui } : {}),
       },
     };
   } catch (error) {
@@ -339,6 +398,8 @@ export async function createConfluencePage(params: {
       title: string;
       status?: string;
       body?: { storage?: { value?: string } };
+      version?: { createdAt?: string };
+      _links?: { webui?: string };
     };
 
     return {
@@ -348,6 +409,8 @@ export async function createConfluencePage(params: {
         title: page.title,
         status: page.status ?? (params.status ?? 'current'),
         bodyHtml: page.body?.storage?.value ?? params.bodyHtml,
+        ...(page.version?.createdAt ? { lastUpdatedAt: page.version.createdAt } : {}),
+        ...(page._links?.webui ? { webUiPath: page._links.webui } : {}),
       },
     };
   } catch (error) {

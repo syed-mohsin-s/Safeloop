@@ -24,9 +24,12 @@ import type {
 } from '../resolvers/panel';
 import type { StorageMode } from '../services/storage';
 import {
+  buildWhyThisScore,
   cardBoxStyle,
   FALLBACK_HUMAN_DECISION_NOTICE,
   formatIsoDate,
+  formatStorageModeLabel,
+  formatTierLabel,
   getTierLozengeAppearance,
   invokeResolver,
   type SelectOption,
@@ -70,33 +73,35 @@ const WorkstationDriftDetails = ({
             <Heading size="medium">{workstationId}</Heading>
             <Inline space="space.100" alignBlock="center" shouldWrap>
               <Lozenge appearance={getTierLozengeAppearance(evaluation.tier)} isBold>
-                {evaluation.tier}
+                {formatTierLabel(evaluation.tier)}
               </Lozenge>
               <Text weight="bold">{`${evaluation.score} / 100`}</Text>
             </Inline>
           </Inline>
+
+          <Text size="small">{buildWhyThisScore(evaluation)}</Text>
 
           <Inline space="space.100" alignBlock="center" shouldWrap>
             <Lozenge appearance={evaluation.driftConfirmed ? 'removed' : 'default'}>
               {evaluation.driftConfirmed ? 'Drift Confirmed: Yes' : 'Drift Confirmed: No'}
             </Lozenge>
             <Lozenge appearance={isFallbackStorage ? 'moved' : 'success'}>
-              {isFallbackStorage ? 'KVS_FALLBACK_NO_CONFLUENCE (Jira-Only)' : 'CONFLUENCE'}
+              {formatStorageModeLabel(storageMode)}
             </Lozenge>
             {issueKey ? <Lozenge appearance="inprogress">{`Issue: ${issueKey}`}</Lozenge> : null}
           </Inline>
 
           {!evaluation.driftConfirmed && evaluation.tier === 'ELEVATED_WATCH' ? (
             <Text size="small" color="color.text.subtle">
-              Multiple unrelated mechanisms without an unreviewed MoC; supervisor bay walkthrough
-              recommended before SOP rewrites.
+              Multiple unrelated mechanisms without an unreviewed equipment change; supervisor bay
+              walkthrough recommended before SOP rewrites.
             </Text>
           ) : null}
 
           {isFallbackStorage ? (
             <Text size="small" color="color.text.warning">
-              Running in Jira-only fallback mode (KVS_FALLBACK_NO_CONFLUENCE). Active SOP content
-              and draft redlines are persisted in Forge KVS while Confluence is unavailable.
+              Running in Jira-only mode because no accessible Confluence space is connected. Active
+              SOP baselines and draft redlines are stored locally in Forge storage.
             </Text>
           ) : null}
         </Stack>
@@ -104,41 +109,41 @@ const WorkstationDriftDetails = ({
 
       <Box xcss={cardBoxStyle}>
         <Stack space="space.075">
-          <Heading size="small">Deterministic 4-Factor Breakdown</Heading>
+          <Heading size="small">4-Factor Drift Score Breakdown</Heading>
           <Text>
-            {`Mechanism Cluster (mechanismClusterPts): ${evaluation.breakdown.mechanismClusterPts} / 40 pts`}
+            {`Hazard Mechanism Cluster: ${evaluation.breakdown.mechanismClusterPts} / 40 pts`}
           </Text>
           <Text size="small" color="color.text.subtle">
             {`30-day tickets: ${evaluation.recentTicketCount} | Dominant mechanism: ${
-              evaluation.dominantMechanism ?? 'none'
+              evaluation.dominantMechanism ? evaluation.dominantMechanism.replace(/_/g, ' ') : 'none'
             } (${evaluation.dominantClusterCount}x)`}
           </Text>
           <Text>
-            {`Unreviewed MoC (unreviewedChangePts): ${evaluation.breakdown.unreviewedChangePts} / 35 pts (${evaluation.unreviewedChangesCount} change(s))`}
+            {`Unreviewed Equipment Changes: ${evaluation.breakdown.unreviewedChangePts} / 35 pts (${evaluation.unreviewedChangesCount} pending)`}
           </Text>
           <Text>
-            {`SOP Staleness (sopStalenessPts): ${evaluation.breakdown.sopStalenessPts} / 15 pts (sopAgeDays: ${evaluation.sopAgeDays} days)`}
+            {`SOP Review Age: ${evaluation.breakdown.sopStalenessPts} / 15 pts (${evaluation.sopAgeDays} days since review)`}
           </Text>
           <Text>
-            {`Severity Escalation (severityEscalationPts): ${evaluation.breakdown.severityEscalationPts} / 10 pts`}
+            {`High-Energy / Line-Stop Severity: ${evaluation.breakdown.severityEscalationPts} / 10 pts`}
           </Text>
           <Text size="small" color="color.text.subtle">
-            {`Active SOP: ${sop.title} | Page ID: ${sop.pageId ?? 'KVS-local'} | Reviewed: ${formatIsoDate(sop.lastReviewedAt)}`}
+            {`Active SOP: ${sop.title} | Page ID: ${sop.pageId ?? 'Local'} | Last Reviewed: ${formatIsoDate(sop.lastReviewedAt)}`}
           </Text>
         </Stack>
       </Box>
 
       <Box xcss={cardBoxStyle}>
         <Stack space="space.075">
-          <Heading size="small">Post-SOP Engineering Changes (unreviewedChanges)</Heading>
+          <Heading size="small">Post-SOP Equipment Changes Pending Review</Heading>
           {unreviewedChanges.length === 0 ? (
             <Text color="color.text.subtle">
-              No unreviewed post-SOP engineering changes recorded.
+              No unreviewed post-SOP equipment changes recorded.
             </Text>
           ) : (
             unreviewedChanges.map((change) => (
               <Text key={change.id}>
-                {`• ${change.code}${change.issueKey ? ` (${change.issueKey})` : ''}: ${
+                {`• ${change.issueKey ? `${change.issueKey} (${change.code})` : change.code}: ${
                   change.description
                 } — Completed ${formatIsoDate(change.completedAt)}`}
               </Text>
@@ -232,7 +237,7 @@ const DriftRadarPanel = () => {
         const enabled = await rovo.isEnabled();
         if (!enabled) {
           setRovoNotice(
-            `Rovo is currently disabled on this Atlassian site. Review the deterministic breakdown above or run "${prompt}" once Rovo is enabled.`,
+            `Rovo is currently disabled on this Atlassian site. Review the breakdown above or run "${prompt}" once Rovo is enabled.`,
           );
           return;
         }
@@ -280,7 +285,7 @@ const DriftRadarPanel = () => {
         <Heading size="medium">SafeLoop Drift Radar</Heading>
         <Inline space="space.100" alignBlock="center">
           <Spinner size="medium" label="Loading SafeLoop Drift Radar" />
-          <Text>Evaluating deterministic workstation SOP drift...</Text>
+          <Text>Evaluating workstation SOP drift...</Text>
         </Inline>
         <SectionMessage appearance="warning" title="Qualified EHS Human Decision Required">
           <Text>{FALLBACK_HUMAN_DECISION_NOTICE}</Text>
@@ -340,7 +345,7 @@ const DriftRadarPanel = () => {
         <Text>
           {`Issue ${
             contextData.issueKey ?? 'current issue'
-          } is not linked to a tracked SafeLoop workstation bay. Open the SafeLoop Safety Command Center in the Jira project sidebar to seed the 3-bay demo plant or import external CMMS near-misses.`}
+          } is not linked to a tracked SafeLoop workstation bay. Add a bay label (for example, BAY-04-PRESS) or open the SafeLoop Safety Command Center in the Jira project sidebar.`}
         </Text>
       </SectionMessage>
 
@@ -348,7 +353,7 @@ const DriftRadarPanel = () => {
         <Box xcss={cardBoxStyle}>
           <Stack space="space.100">
             <Heading size="small">Read-Only Bay Drift Lookup</Heading>
-            <Label labelFor="unlinked-bay-select">Select Seeded Workstation Bay</Label>
+            <Label labelFor="unlinked-bay-select">Select Project Workstation Bay</Label>
             <Select
               inputId="unlinked-bay-select"
               options={bayOptions}

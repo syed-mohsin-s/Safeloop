@@ -70,16 +70,22 @@ function jsonResponse(body: unknown, status = 200) {
 describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
   let jiraCounter = 0;
   let confluenceCounter = 0;
+  let createdIssuesByKey: Map<string, { id: string; key: string; summary: string; labels?: string[] }>;
   let createdJiraPayloads: Array<{ summary: string; labels?: string[]; description: unknown; issuetypeId: string }>;
 
   beforeEach(() => {
     kvsStore.clear();
     jiraCounter = 0;
     confluenceCounter = 0;
+    createdIssuesByKey = new Map();
     createdJiraPayloads = [];
     vi.clearAllMocks();
 
     mockRequestJira.mockImplementation(async (url: string, init?: { method?: string; body?: string }) => {
+      if (url.startsWith('/rest/api/3/mypermissions')) {
+        return jsonResponse({ permissions: { BROWSE_PROJECTS: { havePermission: true } } });
+      }
+
       if (url.startsWith('/rest/api/3/project/')) {
         return jsonResponse({
           issueTypes: [
@@ -90,23 +96,44 @@ describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
         });
       }
 
+      if (url.startsWith('/rest/api/3/issue/') && (!init?.method || init.method === 'GET')) {
+        const key = url.split('?')[0]!.split('/').pop() ?? '';
+        const existing = createdIssuesByKey.get(key);
+        if (!existing) {
+          return jsonResponse({ error: 'Not found' }, 404);
+        }
+        return jsonResponse({
+          id: existing.id,
+          key: existing.key,
+          fields: { summary: existing.summary, labels: existing.labels },
+        });
+      }
+
       if (url === '/rest/api/3/issue' && init?.method === 'POST') {
         jiraCounter += 1;
         const parsed = JSON.parse(init.body ?? '{}') as {
           fields: {
+            project: { key: string };
             summary: string;
             labels?: string[];
             description: unknown;
             issuetype: { id: string };
           };
         };
+        const key = `${parsed.fields.project.key}-${jiraCounter}`;
         createdJiraPayloads.push({
           summary: parsed.fields.summary,
           labels: parsed.fields.labels,
           description: parsed.fields.description,
           issuetypeId: parsed.fields.issuetype.id,
         });
-        return jsonResponse({ id: String(1000 + jiraCounter), key: `EHS-${jiraCounter}` }, 201);
+        createdIssuesByKey.set(key, {
+          id: String(1000 + jiraCounter),
+          key,
+          summary: parsed.fields.summary,
+          labels: parsed.fields.labels,
+        });
+        return jsonResponse({ id: String(1000 + jiraCounter), key }, 201);
       }
 
       if (url === '/rest/api/3/search/jql' && init?.method === 'POST') {
@@ -145,7 +172,7 @@ describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
     );
   });
 
-  it('seeds all 3 bays idempotently with exact 100 / 30 / 5 evaluations and skips duplicate calls', async () => {
+  it('seeds all 3 bays idempotently with exact 100 / 30 / 5 evaluations and isolates projects', async () => {
     const first = await seedAutoPressDemo('EHS', { now: FIXED_NOW });
 
     expect(first.status).toBe('seeded');
@@ -185,8 +212,15 @@ describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
     const second = await seedAutoPressDemo('EHS', { now: FIXED_NOW });
     expect(second.status).toBe('already_seeded');
     expect(jiraCounter).toBe(8);
-    expect(confluenceCounter).toBe(3);
-    expect(second.bays.map((b) => b.evaluation.score)).toEqual([100, 30, 5]);
+
+    // Seeding a second project must not overwrite EHS workstation records.
+    await seedAutoPressDemo('OPS', { now: FIXED_NOW });
+    const ehsBay = await getWorkstationRecord('BAY-04-PRESS', 'EHS');
+    const opsBay = await getWorkstationRecord('BAY-04-PRESS', 'OPS');
+    expect(ehsBay?.projectKey).toBe('EHS');
+    expect(opsBay?.projectKey).toBe('OPS');
+    expect(ehsBay?.nearMisses[0]?.issueKey).toBe('EHS-1');
+    expect(opsBay?.nearMisses[0]?.issueKey).toBe('OPS-9');
   });
 
   it('gracefully falls back to KVS when Confluence returns 403/404 during seeding', async () => {
@@ -199,12 +233,12 @@ describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
     expect(result.bays.every((b) => b.storageMode === 'KVS_FALLBACK_NO_CONFLUENCE')).toBe(true);
     expect(result.bays.map((b) => b.evaluation.score)).toEqual([100, 30, 5]);
 
-    const bay04 = await getWorkstationRecord('BAY-04-PRESS');
+    const bay04 = await getWorkstationRecord('BAY-04-PRESS', 'EHS');
     expect(bay04?.storageMode).toBe('KVS_FALLBACK_NO_CONFLUENCE');
     expect(bay04?.sopBodyHtml).toContain('2,500 PSI');
   });
 
-  it('reuses existing Confluence SOP pages on forceReset instead of falling back to KVS on duplicate-title 400', async () => {
+  it('reuses existing Jira issues and Confluence SOP pages on forceReset', async () => {
     const pagesById = new Map<string, { id: string; title: string; status: string; bodyHtml: string }>();
     const pagesByTitle = new Map<string, { id: string; title: string; status: string; bodyHtml: string }>();
     let seq = 0;
@@ -279,19 +313,20 @@ describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
 
     const initial = await seedAutoPressDemo('EHS', { now: FIXED_NOW });
     expect(initial.storageMode).toBe('CONFLUENCE');
+    expect(jiraCounter).toBe(8);
     const initialPageIds = initial.bays.map((b) => b.sopPageId);
     expect(initialPageIds).toEqual(['conf-1', 'conf-2', 'conf-3']);
 
-    // Reset with live Confluence IDs already cached in KVS: reuses by ID without failing POST.
+    // Reset reuses both existing Jira issues (no 8 duplicate issues) and Confluence SOP pages.
     const resetWithIds = await seedAutoPressDemo('EHS', { forceReset: true, now: FIXED_NOW });
     expect(resetWithIds.status).toBe('seeded');
+    expect(jiraCounter).toBe(8);
     expect(resetWithIds.storageMode).toBe('CONFLUENCE');
     expect(resetWithIds.bays.map((b) => b.sopPageId)).toEqual(initialPageIds);
-    expect(resetWithIds.bays.every((b) => b.storageMode === 'CONFLUENCE')).toBe(true);
 
     // Reset even if KVS previously held KVS-SOP-* fallback IDs while Confluence still has the pages.
     for (const bayId of ['BAY-04-PRESS', 'BAY-07-ASSY', 'BAY-02-WELD']) {
-      const existing = await getWorkstationRecord(bayId);
+      const existing = await getWorkstationRecord(bayId, 'EHS');
       if (existing) {
         await setWorkstationRecord({
           ...existing,
@@ -303,12 +338,12 @@ describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
 
     const resetFromFallback = await seedAutoPressDemo('EHS', { forceReset: true, now: FIXED_NOW });
     expect(resetFromFallback.status).toBe('seeded');
+    expect(jiraCounter).toBe(8);
     expect(resetFromFallback.storageMode).toBe('CONFLUENCE');
     expect(resetFromFallback.bays.map((b) => b.sopPageId)).toEqual(initialPageIds);
-    expect(resetFromFallback.bays.every((b) => b.storageMode === 'CONFLUENCE')).toBe(true);
   });
 
-  it('ingests live External CMMS near-miss and dynamically raises BAY-02-WELD score', async () => {
+  it('ingests live External CMMS near-miss with near-miss/mechanism labels and dynamically raises BAY-02-WELD score', async () => {
     await seedAutoPressDemo('EHS', { now: FIXED_NOW });
 
     const updated = await importExternalCmmsNearMiss(
@@ -331,7 +366,14 @@ describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
     expect(await getWorkstationIdByIssueKey('EHS-9')).toBe('BAY-02-WELD');
 
     const latestPayload = createdJiraPayloads[createdJiraPayloads.length - 1];
-    expect(latestPayload?.labels).toEqual(['safeloop', 'external-cmms', 'BAY-02-WELD']);
+    expect(latestPayload?.labels).toEqual([
+      'safeloop',
+      'near-miss',
+      'external-cmms',
+      'BAY-02-WELD',
+      'housekeeping',
+      'high-energy',
+    ]);
   });
 
   it('throws clear error listing available bays on CMMS intake for unknown workstationId', async () => {

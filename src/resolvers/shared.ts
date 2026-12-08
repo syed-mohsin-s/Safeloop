@@ -1,5 +1,5 @@
 import {
-  getWorkstationIdByIssueKey,
+  getIssueWorkstationMapping,
   getWorkstationRecord,
   listSeededWorkstationIds,
   type EquipmentChangeRecord,
@@ -33,12 +33,14 @@ export function extractUnreviewedChanges(record: WorkstationRecord): UnreviewedC
   const sopReviewedMs = Date.parse(toIsoTimestamp(record.sop.lastReviewedAt));
   return record.changes
     .filter((change: EquipmentChangeRecord) => {
+      if (change.reviewedInSop) {
+        return false;
+      }
       const completedMs = Date.parse(toIsoTimestamp(change.completedAt));
       return (
         Number.isFinite(completedMs) &&
         Number.isFinite(sopReviewedMs) &&
-        completedMs > sopReviewedMs &&
-        !change.reviewedInSop
+        completedMs > sopReviewedMs
       );
     })
     .map((change: EquipmentChangeRecord) => ({
@@ -60,25 +62,29 @@ export function buildSopSummary(record: WorkstationRecord): SopSummary {
 }
 
 export async function resolveAvailableBays(projectKey?: string): Promise<string[]> {
-  if (projectKey) {
-    const projectBays = await listSeededWorkstationIds(projectKey);
-    if (projectBays.length > 0) {
-      return projectBays;
-    }
+  if (projectKey?.trim()) {
+    return listSeededWorkstationIds(projectKey.trim());
   }
   return listSeededWorkstationIds();
 }
 
 export async function resolveRecordByIdOrIssue(
   identifier: string,
+  projectKey?: string,
 ): Promise<WorkstationRecord | undefined> {
   if (!identifier) {
     return undefined;
   }
-  const directRecord = await getWorkstationRecord(identifier);
+  const directRecord = await getWorkstationRecord(identifier, projectKey);
   if (directRecord) {
     return directRecord;
   }
-  const mappedWorkstationId = await getWorkstationIdByIssueKey(identifier);
-  return mappedWorkstationId ? getWorkstationRecord(mappedWorkstationId) : undefined;
+  const mapping = await getIssueWorkstationMapping(identifier);
+  if (!mapping) {
+    return undefined;
+  }
+  if (projectKey && mapping.projectKey !== projectKey) {
+    return undefined;
+  }
+  return getWorkstationRecord(mapping.workstationId, mapping.projectKey);
 }

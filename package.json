@@ -4,6 +4,9 @@
   "private": true,
   "description": "Deterministic manufacturing SOP drift auditor and ISO 45001 EHS assistant for Atlassian Forge.",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "test": "vitest run --coverage",
     "test:watch": "vitest",

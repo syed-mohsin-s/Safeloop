@@ -118,7 +118,7 @@ forge deploy -e development
 forge install -e development
 ```
 
-> **Note on `app.rovo` manifest metadata:** Per Atlassian's Forge deprecation timeline (effective January 5, 2027), `app.rovo` metadata is omitted from [`manifest.yml`](manifest.yml) and documented for reference in [`docs/ROVO-METADATA.md`](docs/ROVO-METADATA.md).
+> **Note on `app.rovo` manifest metadata:** Atlassian enforces `app.rovo` for `rovo:skill`/`rovo:mcp` apps starting **January 5, 2027** (the Codegeist judging start date). Current `@forge/cli@16.1.0` / `@forge/manifest` schema validation still rejects `app.rovo`, so the block is archived in [`docs/ROVO-METADATA.md`](docs/ROVO-METADATA.md). We re-check `@forge/cli@latest` daily and will restore `app.rovo` and redeploy `production` before January 5, 2027 as soon as CLI validation accepts it.
 
 ---
 

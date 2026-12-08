@@ -4,10 +4,15 @@ import {
   ISO_45001_CATALOG,
 } from '../domain/driftEngine';
 import type { ActionResponseMeta, DriftTier } from '../domain/types';
-import { createConfluencePage, getConfluencePage, getConfluenceSpaces } from '../services/atlassianClient';
 import {
+  createConfluencePage,
+  getConfluencePage,
+  getConfluenceSpaces,
+  userCanAccessProject,
+} from '../services/atlassianClient';
+import {
+  getIssueWorkstationMapping,
   getPlantState,
-  getWorkstationIdByIssueKey,
   getWorkstationRecord,
   listSeededWorkstationIds,
   setWorkstationRecord,
@@ -15,17 +20,21 @@ import {
   type StorageMode,
   type WorkstationRecord,
 } from '../services/storage';
+import { hydrateLiveAtlassianSignals } from '../services/workstationService';
 
 export interface FetchActiveSopInput {
   workstationId?: string;
+  projectKey?: string;
   inputs?: {
     workstationId?: string;
+    projectKey?: string;
   };
 }
 
 export interface FetchActiveSopResult {
   workstationId: string;
   pageId: string | null;
+  pageUrl: string | null;
   title: string;
   lastReviewedAt: string;
   content: string;
@@ -33,21 +42,25 @@ export interface FetchActiveSopResult {
   humanDecisionNotice: string;
 }
 
-export interface SopActionNotFoundResult {
-  error: 'WORKSTATION_NOT_FOUND';
+export interface SopActionErrorResult {
+  error: 'WORKSTATION_NOT_FOUND' | 'FORBIDDEN' | 'CONFLUENCE_FORBIDDEN' | 'CONFLUENCE_WRITE_FAILED';
   workstationId: string;
   availableBays: string[];
   message: string;
   humanDecisionNotice: string;
 }
 
+export type SopActionNotFoundResult = SopActionErrorResult;
+
 export interface DraftSopRevisionInput {
   parentPageId?: string;
   workstationId?: string;
+  projectKey?: string;
   proposedChanges?: string;
   inputs?: {
     parentPageId?: string;
     workstationId?: string;
+    projectKey?: string;
     proposedChanges?: string;
   };
 }
@@ -56,6 +69,7 @@ export interface DraftSopRevisionResult extends ActionResponseMeta {
   workstationId: string;
   parentPageId: string;
   pageId: string;
+  pageUrl: string | null;
   title: string;
   status: string;
   storageMode: StorageMode;
@@ -65,13 +79,14 @@ export interface DraftSopRevisionResult extends ActionResponseMeta {
 
 async function resolveWorkstationRecord(
   requestedId: string,
+  projectKey?: string,
 ): Promise<WorkstationRecord | undefined> {
-  const direct = await getWorkstationRecord(requestedId);
+  const direct = await getWorkstationRecord(requestedId, projectKey);
   if (direct) {
     return direct;
   }
-  const mappedId = await getWorkstationIdByIssueKey(requestedId);
-  return mappedId ? getWorkstationRecord(mappedId) : undefined;
+  const mapping = await getIssueWorkstationMapping(requestedId);
+  return mapping ? getWorkstationRecord(mapping.workstationId, mapping.projectKey) : undefined;
 }
 
 function formatReviewedTimestamp(value: string | Date): string {
@@ -86,16 +101,22 @@ function escapeHtml(text: string): string {
     .replaceAll('"', '&quot;');
 }
 
+function formatUtcTitleStamp(now: Date): string {
+  return `${now.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
 export async function fetchActiveSopAction(
   payload: FetchActiveSopInput = {},
-): Promise<FetchActiveSopResult | SopActionNotFoundResult> {
+): Promise<FetchActiveSopResult | SopActionErrorResult> {
   const requestedId =
     (payload.workstationId ?? payload.inputs?.workstationId ?? '').trim() ||
     'UNSPECIFIED-WORKSTATION';
-  const record = await resolveWorkstationRecord(requestedId);
+  const requestedProjectKey =
+    (payload.projectKey ?? payload.inputs?.projectKey ?? '').trim() || undefined;
+  const record = await resolveWorkstationRecord(requestedId, requestedProjectKey);
 
   if (!record) {
-    const availableBays = await listSeededWorkstationIds();
+    const availableBays = await listSeededWorkstationIds(requestedProjectKey);
     const baysText = availableBays.length > 0 ? availableBays.join(', ') : 'none seeded';
     return {
       error: 'WORKSTATION_NOT_FOUND',
@@ -106,9 +127,21 @@ export async function fetchActiveSopAction(
     };
   }
 
+  if (!(await userCanAccessProject(record.projectKey))) {
+    return {
+      error: 'FORBIDDEN',
+      workstationId: record.workstationId,
+      availableBays: [],
+      message: `Access denied: you do not have Jira permission to view project ${record.projectKey}.`,
+      humanDecisionNotice: HUMAN_DECISION_NOTICE,
+    };
+  }
+
   let content = record.sopBodyHtml;
   let title = record.sop.title ?? `Active SOP (${record.workstationId})`;
   let storageMode: StorageMode = record.storageMode;
+  let lastReviewedAt = formatReviewedTimestamp(record.sop.lastReviewedAt);
+  let pageUrl: string | null = null;
   const pageId = record.sop.pageId ?? null;
 
   if (record.storageMode === 'CONFLUENCE' && pageId) {
@@ -117,6 +150,22 @@ export async function fetchActiveSopAction(
       content = livePage.data.bodyHtml || record.sopBodyHtml;
       title = livePage.data.title || title;
       storageMode = 'CONFLUENCE';
+      pageUrl = livePage.data.webUiPath ? `/wiki${livePage.data.webUiPath}` : null;
+      if (livePage.data.lastUpdatedAt) {
+        const liveMs = Date.parse(livePage.data.lastUpdatedAt);
+        const storedMs = Date.parse(lastReviewedAt);
+        if (Number.isFinite(liveMs) && (!Number.isFinite(storedMs) || liveMs > storedMs)) {
+          lastReviewedAt = livePage.data.lastUpdatedAt;
+        }
+      }
+    } else if (livePage.statusCode === 401 || livePage.statusCode === 403) {
+      return {
+        error: 'CONFLUENCE_FORBIDDEN',
+        workstationId: record.workstationId,
+        availableBays: [],
+        message: `Access denied to Confluence SOP page ${pageId} (${livePage.statusCode}). Cached SOP content is withheld when Confluence denies access.`,
+        humanDecisionNotice: HUMAN_DECISION_NOTICE,
+      };
     } else {
       storageMode = 'KVS_FALLBACK_NO_CONFLUENCE';
     }
@@ -125,8 +174,9 @@ export async function fetchActiveSopAction(
   return {
     workstationId: record.workstationId,
     pageId,
+    pageUrl,
     title,
-    lastReviewedAt: formatReviewedTimestamp(record.sop.lastReviewedAt),
+    lastReviewedAt,
     content,
     storageMode,
     humanDecisionNotice: HUMAN_DECISION_NOTICE,
@@ -135,10 +185,12 @@ export async function fetchActiveSopAction(
 
 export async function draftSopRevisionAction(
   payload: DraftSopRevisionInput = {},
-): Promise<DraftSopRevisionResult | SopActionNotFoundResult> {
+): Promise<DraftSopRevisionResult | SopActionErrorResult> {
   const requestedId =
     (payload.workstationId ?? payload.inputs?.workstationId ?? '').trim() ||
     'UNSPECIFIED-WORKSTATION';
+  const requestedProjectKey =
+    (payload.projectKey ?? payload.inputs?.projectKey ?? '').trim() || undefined;
   const parentPageId =
     (payload.parentPageId ?? payload.inputs?.parentPageId ?? '').trim() || 'UNSPECIFIED-PAGE';
   const proposedChanges = (
@@ -147,9 +199,9 @@ export async function draftSopRevisionAction(
     ''
   ).trim();
 
-  const record = await resolveWorkstationRecord(requestedId);
+  const record = await resolveWorkstationRecord(requestedId, requestedProjectKey);
   if (!record) {
-    const availableBays = await listSeededWorkstationIds();
+    const availableBays = await listSeededWorkstationIds(requestedProjectKey);
     const baysText = availableBays.length > 0 ? availableBays.join(', ') : 'none seeded';
     return {
       error: 'WORKSTATION_NOT_FOUND',
@@ -160,8 +212,20 @@ export async function draftSopRevisionAction(
     };
   }
 
-  const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(record));
-  const title = `[DRAFT - Pending EHS Sign-Off] SOP Revision for ${record.workstationId}`;
+  if (!(await userCanAccessProject(record.projectKey))) {
+    return {
+      error: 'FORBIDDEN',
+      workstationId: record.workstationId,
+      availableBays: [],
+      message: `Access denied: you do not have Jira permission to draft SOP revisions for project ${record.projectKey}.`,
+      humanDecisionNotice: HUMAN_DECISION_NOTICE,
+    };
+  }
+
+  const hydrated = await hydrateLiveAtlassianSignals(record);
+  const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(hydrated));
+  const now = new Date();
+  const title = `[DRAFT - Pending EHS Sign-Off] SOP Revision for ${record.workstationId} (${formatUtcTitleStamp(now)})`;
   const isoReferences = [
     { clause: '8.1.2' as const, title: ISO_45001_CATALOG['8.1.2'] },
     { clause: '8.1.3' as const, title: ISO_45001_CATALOG['8.1.3'] },
@@ -201,7 +265,7 @@ export async function draftSopRevisionAction(
       spaceId,
       title,
       bodyHtml: draftHtml,
-      status: 'draft',
+      status: 'current',
       ...(resolvedParentId !== 'UNSPECIFIED-PAGE' && !resolvedParentId.startsWith('KVS-')
         ? { parentId: resolvedParentId }
         : {}),
@@ -212,6 +276,7 @@ export async function draftSopRevisionAction(
         workstationId: record.workstationId,
         parentPageId: resolvedParentId,
         pageId: createdPage.data.id,
+        pageUrl: createdPage.data.webUiPath ? `/wiki${createdPage.data.webUiPath}` : null,
         title: createdPage.data.title,
         status: createdPage.data.status,
         storageMode: 'CONFLUENCE',
@@ -221,6 +286,24 @@ export async function draftSopRevisionAction(
         humanDecisionNotice: HUMAN_DECISION_NOTICE,
       };
     }
+
+    if (createdPage.statusCode === 401 || createdPage.statusCode === 403) {
+      return {
+        error: 'CONFLUENCE_FORBIDDEN',
+        workstationId: record.workstationId,
+        availableBays: [],
+        message: `Access denied creating Confluence SOP draft (${createdPage.statusCode}): ${createdPage.reason}`,
+        humanDecisionNotice: HUMAN_DECISION_NOTICE,
+      };
+    }
+
+    return {
+      error: 'CONFLUENCE_WRITE_FAILED',
+      workstationId: record.workstationId,
+      availableBays: [],
+      message: `Confluence SOP draft creation failed (${createdPage.statusCode ?? 'unknown'}): ${createdPage.reason}`,
+      humanDecisionNotice: HUMAN_DECISION_NOTICE,
+    };
   }
 
   const draftId = `KVS-DRAFT-${record.workstationId}-${(record.draftRevisions?.length ?? 0) + 1}`;
@@ -234,7 +317,7 @@ export async function draftSopRevisionAction(
         title,
         proposedChanges,
         contentHtml: draftHtml,
-        createdAt: new Date().toISOString(),
+        createdAt: now.toISOString(),
         storageMode: 'KVS_FALLBACK_NO_CONFLUENCE',
       },
     ],
@@ -245,6 +328,7 @@ export async function draftSopRevisionAction(
     workstationId: record.workstationId,
     parentPageId: resolvedParentId,
     pageId: draftId,
+    pageUrl: null,
     title,
     status: 'draft',
     storageMode: 'KVS_FALLBACK_NO_CONFLUENCE',

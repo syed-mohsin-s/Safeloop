@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canonicalizeMechanism,
   evaluateWorkstationDrift,
   HUMAN_DECISION_NOTICE,
   MS_PER_DAY,
@@ -53,6 +54,31 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
     expect(result.isoClausesTriggered).toEqual(['10.2', '8.1.3', '8.1.2']);
     expect(result.iso45001References.map((ref) => ref.clause)).toEqual(['10.2', '8.1.3', '8.1.2']);
     expect(result.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
+  });
+
+  it('clusters mechanism aliases such as hydraulic leak and fluid_leak deterministically', () => {
+    expect(canonicalizeMechanism('hydraulic leak')).toBe('fluid_leak');
+    expect(canonicalizeMechanism('Oil-Leak')).toBe('fluid_leak');
+    expect(canonicalizeMechanism('manifold weeping detected')).toBe('fluid_leak');
+    expect(canonicalizeMechanism('finger pinch hazard')).toBe('pinch_point');
+    expect(canonicalizeMechanism(undefined)).toBe('unspecified');
+
+    const result = evaluateWorkstationDrift({
+      workstationId: 'BAY-ALIAS',
+      now: FIXED_NOW,
+      nearMissTickets: [
+        { id: 'EHS-1', mechanism: 'fluid_leak', reportedAt: daysAgo(2) },
+        { id: 'EHS-2', mechanism: 'hydraulic leak', reportedAt: daysAgo(5) },
+        { id: 'EHS-3', mechanism: 'oil_leak', reportedAt: daysAgo(9) },
+      ],
+      mocChanges: [],
+      sop: { lastReviewedAt: daysAgo(20) },
+    });
+
+    expect(result.dominantMechanism).toBe('fluid_leak');
+    expect(result.dominantClusterCount).toBe(3);
+    expect(result.breakdown.mechanismClusterPts).toBe(40);
+    expect(result.driftConfirmed).toBe(true);
   });
 
   it('scores BAY-07-ASSY as ELEVATED_WATCH (30) with driftConfirmed false and no dominant mechanism', () => {

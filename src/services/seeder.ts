@@ -6,6 +6,7 @@ import {
   findConfluencePageByTitle,
   getConfluencePage,
   getConfluenceSpaces,
+  getJiraIssue,
   type ConfluencePageResult,
 } from './atlassianClient';
 import {
@@ -191,6 +192,29 @@ async function resolveOrCreateSopPage(params: {
   return null;
 }
 
+async function reuseOrCreateSeedIssue(params: {
+  existingKey?: string;
+  projectKey: string;
+  summary: string;
+  labels: string[];
+  descriptionParagraphs: string[];
+}): Promise<string> {
+  if (params.existingKey) {
+    const existing = await getJiraIssue(params.existingKey);
+    if (existing?.key) {
+      return existing.key;
+    }
+  }
+
+  const created = await createJiraIssue({
+    projectKey: params.projectKey,
+    summary: params.summary,
+    labels: params.labels,
+    descriptionParagraphs: params.descriptionParagraphs,
+  });
+  return created.key;
+}
+
 export async function seedAutoPressDemo(
   projectKey: string,
   options?: SeedOptions,
@@ -202,7 +226,7 @@ export async function seedAutoPressDemo(
   if (existingState?.seeded && !options?.forceReset) {
     const bays: SeedBaySummary[] = [];
     for (const workstationId of existingState.bays) {
-      const record = await getWorkstationRecord(workstationId);
+      const record = await getWorkstationRecord(workstationId, normalizedProjectKey);
       if (record) {
         bays.push({
           workstationId,
@@ -235,10 +259,23 @@ export async function seedAutoPressDemo(
   const seededBayIds: string[] = [];
 
   for (const blueprint of blueprints) {
+    const existingRecord = await getWorkstationRecord(
+      blueprint.workstationId,
+      normalizedProjectKey,
+    );
+    const existingSeedNearMisses =
+      existingRecord?.nearMisses.filter((item) => item.source === 'SEED') ?? [];
+
     const nearMisses: NearMissRecord[] = [];
-    for (const ticketSpec of blueprint.nearMisses) {
+    for (let idx = 0; idx < blueprint.nearMisses.length; idx += 1) {
+      const ticketSpec = blueprint.nearMisses[idx]!;
       const reportedAt = isoDaysAgo(now, ticketSpec.daysAgo);
-      const created = await createJiraIssue({
+      const existingIssueKey = options?.forceReset
+        ? existingSeedNearMisses[idx]?.issueKey
+        : undefined;
+
+      const issueKey = await reuseOrCreateSeedIssue({
+        existingKey: existingIssueKey,
         projectKey: normalizedProjectKey,
         summary: ticketSpec.summary,
         labels: ['safeloop', 'near-miss', blueprint.workstationId, ticketSpec.mechanism],
@@ -251,10 +288,10 @@ export async function seedAutoPressDemo(
         ],
       });
 
-      await setIssueWorkstationMapping(created.key, blueprint.workstationId);
+      await setIssueWorkstationMapping(issueKey, blueprint.workstationId, normalizedProjectKey);
       nearMisses.push({
-        id: created.key,
-        issueKey: created.key,
+        id: issueKey,
+        issueKey,
         mechanism: ticketSpec.mechanism,
         reportedAt,
         highEnergyOrLineStop: ticketSpec.highEnergyOrLineStop ?? false,
@@ -264,9 +301,15 @@ export async function seedAutoPressDemo(
     }
 
     const changes: EquipmentChangeRecord[] = [];
-    for (const changeSpec of blueprint.changes) {
+    for (let idx = 0; idx < blueprint.changes.length; idx += 1) {
+      const changeSpec = blueprint.changes[idx]!;
       const completedAt = isoDaysAgo(now, changeSpec.daysAgo);
-      const created = await createJiraIssue({
+      const existingChangeKey = options?.forceReset
+        ? existingRecord?.changes[idx]?.issueKey
+        : undefined;
+
+      const issueKey = await reuseOrCreateSeedIssue({
+        existingKey: existingChangeKey,
         projectKey: normalizedProjectKey,
         summary: `[${blueprint.workstationId}] MoC ${changeSpec.code}: ${changeSpec.description}`,
         labels: ['safeloop', 'moc-change', blueprint.workstationId],
@@ -280,10 +323,10 @@ export async function seedAutoPressDemo(
         ],
       });
 
-      await setIssueWorkstationMapping(created.key, blueprint.workstationId);
+      await setIssueWorkstationMapping(issueKey, blueprint.workstationId, normalizedProjectKey);
       changes.push({
-        id: created.key,
-        issueKey: created.key,
+        id: issueKey,
+        issueKey,
         code: changeSpec.code,
         description: changeSpec.description,
         completedAt,
@@ -295,7 +338,6 @@ export async function seedAutoPressDemo(
     let bayStorageMode: StorageMode = 'KVS_FALLBACK_NO_CONFLUENCE';
 
     if (confluenceSpaceId) {
-      const existingRecord = await getWorkstationRecord(blueprint.workstationId);
       const sopPage = await resolveOrCreateSopPage({
         confluenceSpaceId,
         title: blueprint.sopTitle,

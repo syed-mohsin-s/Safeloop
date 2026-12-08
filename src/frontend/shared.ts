@@ -1,6 +1,7 @@
 import { invoke } from '@forge/bridge';
 import { xcss, type LozengeProps } from '@forge/react';
-import type { DriftTier } from '../domain/types';
+import type { DriftEvaluationResult, DriftTier } from '../domain/types';
+import type { StorageMode } from '../services/storage';
 
 export interface SelectOption {
   label: string;
@@ -28,6 +29,43 @@ export function getTierLozengeAppearance(tier: DriftTier): LozengeProps['appeara
     case 'LOW_SIGNAL':
       return 'success';
   }
+}
+
+export function formatTierLabel(tier: DriftTier): string {
+  switch (tier) {
+    case 'CRITICAL_DRIFT':
+      return 'Critical Drift';
+    case 'ELEVATED_WATCH':
+      return 'Elevated Watch';
+    case 'LOW_SIGNAL':
+      return 'Low Signal';
+  }
+}
+
+export function formatStorageModeLabel(mode: StorageMode): string {
+  return mode === 'CONFLUENCE' ? 'Confluence Connected' : 'Jira-Only Mode';
+}
+
+export function buildWhyThisScore(evaluation: DriftEvaluationResult): string {
+  const reasons: string[] = [];
+  if (evaluation.dominantMechanism) {
+    const readable = evaluation.dominantMechanism.replace(/_/g, ' ');
+    reasons.push(`${evaluation.dominantClusterCount}x ${readable} near-misses in 30 days`);
+  } else if (evaluation.recentTicketCount > 0) {
+    reasons.push(`${evaluation.recentTicketCount} unrelated near-miss(es) in 30 days`);
+  }
+  if (evaluation.unreviewedChangesCount > 0) {
+    reasons.push(`${evaluation.unreviewedChangesCount} unreviewed post-SOP equipment change(s)`);
+  }
+  if (evaluation.sopAgeDays > 90) {
+    reasons.push(`SOP last reviewed ${evaluation.sopAgeDays} days ago`);
+  }
+  if (evaluation.breakdown.severityEscalationPts > 0) {
+    reasons.push('includes high-energy or line-stop event');
+  }
+  return reasons.length > 0
+    ? `Why this score: ${reasons.join(' + ')}.`
+    : 'Why this score: Baseline monitoring only — no active drift triggers.';
 }
 
 export function formatIsoDate(value: string | null | undefined): string {

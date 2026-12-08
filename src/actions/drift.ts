@@ -1,17 +1,21 @@
 import { evaluateWorkstationDrift, HUMAN_DECISION_NOTICE } from '../domain/driftEngine';
 import type { DriftEvaluationResult } from '../domain/types';
+import { extractUnreviewedChanges } from '../resolvers/shared';
+import { userCanAccessProject } from '../services/atlassianClient';
 import {
-  getWorkstationIdByIssueKey,
+  getIssueWorkstationMapping,
   getWorkstationRecord,
   listSeededWorkstationIds,
   toDriftEvaluationInput,
-  type WorkstationRecord,
 } from '../services/storage';
+import { hydrateLiveAtlassianSignals } from '../services/workstationService';
 
 export interface EvaluateDriftActionInput {
   workstationId?: string;
+  projectKey?: string;
   inputs?: {
     workstationId?: string;
+    projectKey?: string;
   };
 }
 
@@ -28,38 +32,11 @@ export interface EvaluateDriftActionSuccess extends DriftEvaluationResult {
 }
 
 export interface WorkstationNotFoundErrorResult {
-  error: 'WORKSTATION_NOT_FOUND';
+  error: 'WORKSTATION_NOT_FOUND' | 'FORBIDDEN';
   workstationId: string;
   availableBays: string[];
   message: string;
   humanDecisionNotice: string;
-}
-
-function toIsoString(value: string | Date): string {
-  return typeof value === 'string' ? value : value.toISOString();
-}
-
-function extractUnreviewedChanges(record: WorkstationRecord): UnreviewedChangeDetail[] {
-  const sopReviewedMs = Date.parse(toIsoString(record.sop.lastReviewedAt));
-
-  return record.changes
-    .filter((change) => {
-      if (change.reviewedInSop) {
-        return false;
-      }
-      const completedMs = Date.parse(toIsoString(change.completedAt));
-      if (Number.isNaN(completedMs) || Number.isNaN(sopReviewedMs)) {
-        return true;
-      }
-      return completedMs > sopReviewedMs;
-    })
-    .map((change) => ({
-      id: change.id,
-      issueKey: change.issueKey ?? null,
-      code: change.code ?? change.issueKey ?? change.id,
-      description: change.description ?? '',
-      completedAt: toIsoString(change.completedAt),
-    }));
 }
 
 export async function evaluateWorkstationDriftAction(
@@ -68,17 +45,19 @@ export async function evaluateWorkstationDriftAction(
   const requestedId =
     (payload.workstationId ?? payload.inputs?.workstationId ?? '').trim() ||
     'UNSPECIFIED-WORKSTATION';
+  const requestedProjectKey =
+    (payload.projectKey ?? payload.inputs?.projectKey ?? '').trim() || undefined;
 
-  let record = await getWorkstationRecord(requestedId);
+  let record = await getWorkstationRecord(requestedId, requestedProjectKey);
   if (!record) {
-    const mappedId = await getWorkstationIdByIssueKey(requestedId);
-    if (mappedId) {
-      record = await getWorkstationRecord(mappedId);
+    const mapping = await getIssueWorkstationMapping(requestedId);
+    if (mapping) {
+      record = await getWorkstationRecord(mapping.workstationId, mapping.projectKey);
     }
   }
 
   if (!record) {
-    const availableBays = await listSeededWorkstationIds();
+    const availableBays = await listSeededWorkstationIds(requestedProjectKey);
     const baysText = availableBays.length > 0 ? availableBays.join(', ') : 'none seeded';
     return {
       error: 'WORKSTATION_NOT_FOUND',
@@ -89,9 +68,26 @@ export async function evaluateWorkstationDriftAction(
     };
   }
 
-  const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(record));
+  if (!(await userCanAccessProject(record.projectKey))) {
+    return {
+      error: 'FORBIDDEN',
+      workstationId: record.workstationId,
+      availableBays: [],
+      message: `Access denied: you do not have Jira permission to inspect project ${record.projectKey}.`,
+      humanDecisionNotice: HUMAN_DECISION_NOTICE,
+    };
+  }
+
+  const hydrated = await hydrateLiveAtlassianSignals(record);
+  const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(hydrated));
   return {
     ...evaluation,
-    unreviewedChanges: extractUnreviewedChanges(record),
+    unreviewedChanges: extractUnreviewedChanges(hydrated).map((change) => ({
+      id: change.id,
+      issueKey: change.issueKey,
+      code: change.code,
+      description: change.description,
+      completedAt: change.completedAt,
+    })),
   };
 }
