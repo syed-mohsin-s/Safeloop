@@ -1,5 +1,4 @@
 import {
-  canonicalizeMechanism,
   evaluateWorkstationDrift,
   matchKnownMechanism,
   matchKnownMechanismInText,
@@ -51,10 +50,7 @@ function inferMechanismFromJiraIssue(
     return fromSummary;
   }
 
-  // 3. Last resort: first non-reserved label (if any), else 'unspecified'.
-  if (candidateLabels[0]) {
-    return canonicalizeMechanism(candidateLabels[0]);
-  }
+  // 3. Unclassifiable tickets remain 'unspecified' so arbitrary labels never form false clusters.
   return 'unspecified';
 }
 

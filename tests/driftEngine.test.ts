@@ -66,6 +66,7 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
     expect(matchKnownMechanism(undefined)).toBeNull();
     expect(matchKnownMechanismInText('Hydraulic leak near manifold')).toBe('fluid_leak');
     expect(matchKnownMechanismInText('Compressed air leak at regulator')).toBe('pneumatic_leak');
+    expect(matchKnownMechanismInText('Main panel breaker trip during cycle')).toBe('electrical');
     expect(matchKnownMechanismInText('Unrelated note')).toBeNull();
     expect(matchKnownMechanismInText('')).toBeNull();
     expect(canonicalizeMechanism('   ')).toBe('unspecified');
@@ -102,6 +103,24 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
     expect(mixedLeaks.driftConfirmed).toBe(false);
     expect(mixedLeaks.dominantMechanism).toBeNull();
     expect(mixedLeaks.breakdown.mechanismClusterPts).toBe(10);
+
+    // Unspecified / unclassifiable tickets must never cluster into a dominant mechanism.
+    const unclassified = evaluateWorkstationDrift({
+      workstationId: 'BAY-UNCLASSIFIED',
+      now: FIXED_NOW,
+      nearMissTickets: [
+        { id: 'EHS-20', mechanism: 'unspecified', reportedAt: daysAgo(1) },
+        { id: 'EHS-21', mechanism: '   ', reportedAt: daysAgo(2) },
+      ],
+      mocChanges: [],
+      sop: { lastReviewedAt: daysAgo(20) },
+    });
+
+    expect(unclassified.driftConfirmed).toBe(false);
+    expect(unclassified.dominantMechanism).toBeNull();
+    expect(unclassified.dominantClusterCount).toBe(0);
+    expect(unclassified.breakdown.mechanismClusterPts).toBe(10);
+    expect(unclassified.isoClausesTriggered).toEqual([]);
   });
 
   it('scores BAY-07-ASSY as ELEVATED_WATCH (30) with driftConfirmed false and no dominant mechanism', () => {

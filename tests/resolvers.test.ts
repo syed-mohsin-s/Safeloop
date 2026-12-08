@@ -239,7 +239,7 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
     vi.useRealTimers();
   });
 
-  it('seeds 100 / 30 / 5 in Confluence mode (N1), enforces N4 sign-off auth & audit, and clears CMMS on reset (N2)', async () => {
+  it('preserves Confluence baseline scores, enforces admin sign-off with partial MoC coverage, and clears pre-reset CMMS tickets', async () => {
     const empty = await invokeDashboard<CommandCenterData>('getCommandCenterData');
     expect(empty.projectKey).toBe('EHS');
     expect(empty.seeded).toBe(false);
@@ -256,7 +256,7 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
     expect(scorecard.get('BAY-02-WELD')?.evaluation.score).toBe(5);
     expect(scorecard.get('BAY-04-PRESS')?.unreviewedMocLabels).toEqual(['EHS-4 (ENG-412)']);
 
-    // N4: Sign-off requires ADMINISTER_PROJECTS and a non-empty review note.
+    // Sign-off requires ADMINISTER_PROJECTS, verified accountId, and a non-empty review note.
     allowAdminPermission = false;
     await expect(
       invokeDashboard('recordEhsSignOff', {
@@ -270,16 +270,52 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
       invokeDashboard('recordEhsSignOff', { workstationId: 'BAY-04-PRESS', note: '   ' }),
     ).rejects.toThrow('note is required');
 
-    const signedOff = await invokeDashboard<RecordEhsSignOffResponse>('recordEhsSignOff', {
+    await expect(
+      dashboardHandler({
+        call: {
+          functionKey: 'recordEhsSignOff',
+          payload: { workstationId: 'BAY-04-PRESS', note: 'Missing identity' },
+        },
+        context: { extension: { project: { key: 'EHS' } } },
+      }),
+    ).rejects.toThrow('accountId');
+
+    // Add a second pending MoC ticket on BAY-04-PRESS so we can verify partial sign-off preserves the uncovered MoC.
+    createdIssuesByKey.set('EHS-50', {
+      id: '3050',
+      key: 'EHS-50',
+      summary: 'Manual MoC: secondary accumulator valve retrofit',
+      labels: ['BAY-04-PRESS', 'moc-change'],
+      created: new Date(FIXED_NOW.getTime() + 10_000).toISOString(),
+    });
+
+    const partial = await invokeDashboard<RecordEhsSignOffResponse>('recordEhsSignOff', {
       workstationId: 'BAY-04-PRESS',
-      note: 'Published SOP v2 with 3,500 PSI Viton seals and LOTO check',
+      note: 'Covered ENG-412 manifold seals only; EHS-50 valve still pending review',
       changeIds: ['EHS-4'],
     });
-    expect(signedOff.evaluation.score).toBe(50);
-    expect(signedOff.signOffEntry.signedOffByAccountId).toBe('acc-ehs-lead-1');
-    expect(signedOff.signOffEntry.reviewedChangeIds).toEqual(['EHS-4']);
+    expect(partial.partialSignOff).toBe(true);
+    expect(partial.remainingUnreviewedCount).toBe(1);
+    expect(partial.evaluation.unreviewedChangesCount).toBe(1);
+    expect(partial.evaluation.breakdown.unreviewedChangePts).toBe(35);
+    expect(partial.evaluation.score).toBe(100);
+    expect(partial.signOffEntry.reviewedChangeIds).toEqual(['EHS-4']);
 
-    // N2: Import a CMMS near-miss into BAY-02-WELD (5 -> 35), advance clock, then Reset -> back to 5.
+    // Completing sign-off on the remaining MoC advances SOP review date and drops score to 50.
+    const completed = await invokeDashboard<RecordEhsSignOffResponse>('recordEhsSignOff', {
+      workstationId: 'BAY-04-PRESS',
+      note: 'Published SOP v2 covering EHS-50 accumulator valve and LOTO check',
+      changeIds: ['EHS-50'],
+    });
+    expect(completed.partialSignOff).toBe(false);
+    expect(completed.remainingUnreviewedCount).toBe(0);
+    expect(completed.evaluation.unreviewedChangesCount).toBe(0);
+    expect(completed.evaluation.sopAgeDays).toBe(0);
+    expect(completed.evaluation.score).toBe(50);
+    expect(completed.signOffEntry.signedOffByAccountId).toBe('acc-ehs-lead-1');
+    expect(completed.signOffEntry.reviewedChangeIds).toEqual(['EHS-50']);
+
+    // Import a CMMS near-miss into BAY-02-WELD (5 -> 35), advance clock, then Reset -> back to 5.
     vi.setSystemTime(new Date(FIXED_NOW.getTime() + 60_000));
     const ingested = await invokeDashboard<SubmitExternalCmmsNearMissResponse>(
       'submitExternalCmmsNearMiss',

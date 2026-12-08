@@ -18,6 +18,8 @@ export const ISO_45001_CATALOG: Record<Iso45001Clause, string> = {
   '8.1.2': 'Eliminating hazards and reducing OH&S risks (Hierarchy of Controls)',
 };
 
+const NON_CLUSTERABLE_MECHANISMS = new Set(['unspecified', 'other']);
+
 const MECHANISM_ALIASES: Record<string, string> = {
   fluid_leak: 'fluid_leak',
   'fluid leak': 'fluid_leak',
@@ -40,6 +42,8 @@ const MECHANISM_ALIASES: Record<string, string> = {
   entanglement: 'pinch_point',
   electrical: 'electrical',
   'arc flash': 'electrical',
+  'breaker trip': 'electrical',
+  'circuit breaker': 'electrical',
   shock: 'electrical',
   ergonomic: 'ergonomic',
   ergonomics: 'ergonomic',
@@ -47,8 +51,8 @@ const MECHANISM_ALIASES: Record<string, string> = {
   lighting: 'lighting',
   visibility: 'lighting',
   housekeeping: 'housekeeping',
-  slip: 'housekeeping',
-  trip: 'housekeeping',
+  'slip hazard': 'housekeeping',
+  'trip hazard': 'housekeeping',
   'slip trip': 'housekeeping',
 };
 
@@ -56,10 +60,10 @@ const SUMMARY_MECHANISM_PATTERNS: Array<[RegExp, string]> = [
   [/\b(?:hydraulic|oil|coolant|fluid)\s+(?:leak|weeping|spray|pooling)\b/, 'fluid_leak'],
   [/\b(?:compressed\s+air|pneumatic|air)\s+leak\b/, 'pneumatic_leak'],
   [/\b(?:pinch\s+point|crush|entanglement)\b/, 'pinch_point'],
-  [/\b(?:arc\s+flash|electrical|shock)\b/, 'electrical'],
+  [/\b(?:arc\s+flash|breaker\s+trip|circuit\s+breaker|electrical|shock)\b/, 'electrical'],
   [/\b(?:ergonomic|ergonomics|strain)\b/, 'ergonomic'],
   [/\b(?:lighting|light\s+out|flickering)\b/, 'lighting'],
-  [/\b(?:housekeeping|slip|trip|pallet\s+wrap|spatter)\b/, 'housekeeping'],
+  [/\b(?:housekeeping|slip\s+hazard|trip\s+hazard|cable\s+trip|pallet\s+wrap|spatter)\b/, 'housekeeping'],
 ];
 
 function cleanMechanismInput(raw: string | undefined): string {
@@ -169,7 +173,9 @@ export function evaluateWorkstationDrift(input: DriftEvaluationInput): DriftEval
 
   for (const ticket of recentTickets) {
     const normalized = canonicalizeMechanism(ticket.mechanism);
-    mechanismCounts.set(normalized, (mechanismCounts.get(normalized) ?? 0) + 1);
+    if (!NON_CLUSTERABLE_MECHANISMS.has(normalized)) {
+      mechanismCounts.set(normalized, (mechanismCounts.get(normalized) ?? 0) + 1);
+    }
     if (ticket.highEnergyOrLineStop) {
       hasHighEnergyOrLineStop = true;
     }

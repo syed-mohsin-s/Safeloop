@@ -186,8 +186,8 @@ describe('Forge Rovo & MCP Actions', () => {
     await seedAutoPressDemo('EHS', { now: FIXED_NOW });
   });
 
-  it('preserves 100/30/5 scores in Confluence mode (N1) until page version increments, and ingests live tickets/MoCs (N3)', async () => {
-    // N1 regression check: newly seeded Confluence page (version 1, createdAt=now) must NOT flatten BAY-04-PRESS.
+  it('preserves baseline Confluence scores until page version increments and ingests live Jira tickets and MoCs without false clusters', async () => {
+    // Newly seeded Confluence page (version 1, createdAt=now) must preserve backdated demo baseline.
     const bay04 = await evaluateWorkstationDriftAction({ workstationId: 'BAY-04-PRESS' });
     expect('error' in bay04).toBe(false);
     if (!('error' in bay04)) {
@@ -196,7 +196,7 @@ describe('Forge Rovo & MCP Actions', () => {
       expect(bay04.unreviewedChanges).toHaveLength(1);
     }
 
-    // N3 regression checks: non-mechanism label 'urgent' before 'fluid_leak', plus 'Emergency exit sign light out' not triggering +10 severity, plus manual moc-change ingestion.
+    // Non-mechanism label 'urgent' before a known mechanism, 'Emergency exit sign light out' without high-energy label, and manual moc-change ingestion.
     liveJqlIssues = [
       {
         id: '9001',
@@ -224,6 +224,35 @@ describe('Forge Rovo & MCP Actions', () => {
       expect(bay02.unreviewedChangesCount).toBe(1);
       expect(bay02.breakdown.unreviewedChangePts).toBe(35);
       expect(bay02.score).toBe(45);
+    }
+
+    // Two unclassifiable tickets sharing only an 'urgent' label must NOT cluster or confirm drift.
+    liveJqlIssues = [
+      {
+        id: '9010',
+        key: 'EHS-110',
+        fields: {
+          summary: 'Odd noise from gearbox',
+          labels: ['BAY-02-WELD', 'urgent'],
+          created: AFTER_SEED,
+        },
+      },
+      {
+        id: '9011',
+        key: 'EHS-111',
+        fields: {
+          summary: 'Strange smell near panel',
+          labels: ['BAY-02-WELD', 'urgent'],
+          created: AFTER_SEED,
+        },
+      },
+    ];
+    const bay02Noise = await evaluateWorkstationDriftAction({ workstationId: 'BAY-02-WELD' });
+    expect('error' in bay02Noise).toBe(false);
+    if (!('error' in bay02Noise)) {
+      expect(bay02Noise.driftConfirmed).toBe(false);
+      expect(bay02Noise.dominantMechanism).toBeNull();
+      expect(bay02Noise.isoClausesTriggered).toEqual([]);
     }
 
     // When Confluence page is actually edited to version 2, SOP age drops to 0.

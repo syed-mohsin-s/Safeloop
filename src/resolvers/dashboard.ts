@@ -69,6 +69,8 @@ export interface SubmitExternalCmmsNearMissResponse {
 export interface RecordEhsSignOffResponse {
   workstationId: string;
   signedOffAt: string;
+  partialSignOff: boolean;
+  remainingUnreviewedCount: number;
   signOffEntry: EhsSignOffAuditEntry;
   evaluation: DriftEvaluationResult;
   commandCenterData: CommandCenterData;
@@ -299,12 +301,14 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
     throw new Error(`Workstation "${workstationId}" was not found in project ${projectKey}.`);
   }
 
+  const accountId =
+    typeof req.context?.accountId === 'string' ? req.context.accountId.trim() : '';
+  if (!accountId) {
+    throw new Error('Unable to verify reviewer identity: missing Atlassian accountId.');
+  }
+
   const hydratedBeforeSignOff = await hydrateLiveAtlassianSignals(storedRecord);
   const signedOffAt = new Date().toISOString();
-  const accountId =
-    typeof req.context?.accountId === 'string' && req.context.accountId.trim()
-      ? req.context.accountId.trim()
-      : 'unknown';
 
   const selectedSet = requestedChangeIds ? new Set(requestedChangeIds) : null;
   const reviewedChangeIds: string[] = [];
@@ -322,6 +326,12 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
     return change;
   });
 
+  const remainingUnreviewedCount = extractUnreviewedChanges({
+    ...hydratedBeforeSignOff,
+    changes: updatedChanges,
+  }).length;
+  const partialSignOff = remainingUnreviewedCount > 0;
+
   const signOffEntry: EhsSignOffAuditEntry = {
     signedOffByAccountId: accountId,
     signedOffAt,
@@ -331,10 +341,12 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
 
   const updatedRecord: WorkstationRecord = {
     ...hydratedBeforeSignOff,
-    sop: {
-      ...hydratedBeforeSignOff.sop,
-      lastReviewedAt: signedOffAt,
-    },
+    sop: partialSignOff
+      ? hydratedBeforeSignOff.sop
+      : {
+          ...hydratedBeforeSignOff.sop,
+          lastReviewedAt: signedOffAt,
+        },
     changes: updatedChanges,
     signOffHistory: [...(hydratedBeforeSignOff.signOffHistory ?? []), signOffEntry],
   };
@@ -346,6 +358,8 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
   return {
     workstationId: updatedRecord.workstationId,
     signedOffAt,
+    partialSignOff,
+    remainingUnreviewedCount,
     signOffEntry,
     evaluation,
     commandCenterData,

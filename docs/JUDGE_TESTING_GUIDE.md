@@ -22,7 +22,7 @@
 
 ## Test 1 — 3-Bay Anti-Hardcoding Contrast
 
-1. Open any Jira project and select **SafeLoop Safety Command Center** in the left project sidebar (`jira:projectPage`).
+1. Open a Jira project where you have **Project Administrator (`ADMINISTER_PROJECTS`)** permission (required to seed/reset demo data and record EHS sign-off) and select **SafeLoop Safety Command Center** in the left project sidebar (`jira:projectPage`).
 2. Confirm the top `SectionMessage` surfaces `humanDecisionNotice` and the current Confluence/KVS storage status.
 3. Click **"Seed 3-Bay Demo Plant (AutoPress Mfg.)"** (safe and idempotent if clicked again; **"Reset Demo Data"** is available if you want to restore the baseline state later).
 4. Inspect the `DynamicTable` scorecard and `StackBarChart` (30-day near-miss distribution stacked by normalized hazard mechanism) to confirm three distinct deterministic evaluations computed by `evaluateWorkstationDrift()` (zero hardcoded bay scores):

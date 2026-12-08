@@ -437,12 +437,20 @@ const SafetyCommandCenter = () => {
 
       {signOffSuccess ? (
         <SectionMessage
-          appearance="success"
-          title={`EHS SOP Sign-Off Recorded (${signOffSuccess.workstationId})`}
+          appearance={signOffSuccess.partialSignOff ? 'information' : 'success'}
+          title={
+            signOffSuccess.partialSignOff
+              ? `Partial EHS Sign-Off Recorded (${signOffSuccess.workstationId})`
+              : `EHS SOP Sign-Off Recorded (${signOffSuccess.workstationId})`
+          }
         >
           <Stack space="space.050">
             <Text>
-              {`Recorded by ${signOffSuccess.signOffEntry.signedOffByAccountId} — "${signOffSuccess.signOffEntry.note}". New drift score: ${signOffSuccess.evaluation.score} / 100 (${formatTierLabel(signOffSuccess.evaluation.tier)}).`}
+              {`Recorded by ${signOffSuccess.signOffEntry.signedOffByAccountId} — "${signOffSuccess.signOffEntry.note}". ${
+                signOffSuccess.partialSignOff
+                  ? `${signOffSuccess.remainingUnreviewedCount} pending equipment change(s) remain unreviewed; SOP review date will advance once all pending changes are covered. `
+                  : ''
+              }New drift score: ${signOffSuccess.evaluation.score} / 100 (${formatTierLabel(signOffSuccess.evaluation.tier)}).`}
             </Text>
             <Text size="small">{signOffSuccess.humanDecisionNotice}</Text>
           </Stack>
