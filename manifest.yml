@@ -1,0 +1,174 @@
+app:
+  id: ari:cloud:ecosystem::app/f569e99d-8564-424d-bd84-2d99be311944
+  runtime:
+    name: nodejs22.x
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+
+modules:
+  jira:issuePanel:
+    - key: safeloop-drift-radar
+      resource: panel-ui
+      resolver:
+        function: panel-resolver
+      render: native
+      title: SafeLoop Drift Radar
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  jira:projectPage:
+    - key: safeloop-command-center
+      resource: dashboard-ui
+      resolver:
+        function: dashboard-resolver
+      render: native
+      title: SafeLoop Safety Command Center
+      icon: https://developer.atlassian.com/platform/forge/images/icons/project-page-icon.svg
+
+  rovo:agent:
+    - key: safeloop-ehs-agent
+      name: SafeLoop EHS Officer
+      description: >
+        Analyzes deterministic factory SOP-drift scores, correlates near-misses
+        with post-SOP equipment changes, and drafts ISO 45001 corrective updates
+        for human review.
+      prompt: "Follow the sop-drift-auditor skill. Call evaluate-workstation-drift and fetch-active-sop first, report the deterministic drift score, tier, ISO 45001 metadata, and advisory review notice verbatim, and request explicit user confirmation before calling draft-sop-revision or create-pm-work-order."
+      conversationStarters:
+        - Audit BAY-04-PRESS for SOP drift
+        - Compare drift signals across all seeded bays
+        - Why did BAY-07-ASSY not trigger Critical Drift?
+      actions:
+        - evaluate-workstation-drift
+        - fetch-active-sop
+        - draft-sop-revision
+        - create-pm-work-order
+      skills:
+        - sop-drift-auditor
+
+  rovo:skill:
+    - key: sop-drift-auditor
+      source:
+        dir: skills/sop-drift-auditor
+      dependencies:
+        tools:
+          - evaluate-workstation-drift
+          - fetch-active-sop
+          - draft-sop-revision
+          - create-pm-work-order
+
+  rovo:mcp:
+    - key: safeloop-ehs-mcp
+      name: SafeLoop Plant Safety MCP
+      tools:
+        - evaluate-workstation-drift
+        - fetch-active-sop
+
+  action:
+    - key: evaluate-workstation-drift
+      name: Evaluate workstation SOP drift
+      function: evaluateDriftFn
+      actionVerb: GET
+      description: >
+        Runs the deterministic SafeLoop drift scoring engine for a workstation
+        ID, returning hazard cluster counts, post-SOP engineering changes, SOP
+        age, and tier.
+      inputs:
+        workstationId:
+          title: Workstation ID
+          type: string
+          required: true
+          description: "Plant bay identifier (e.g., BAY-04-PRESS, BAY-07-ASSY, BAY-02-WELD)"
+
+    - key: fetch-active-sop
+      name: Fetch active workstation SOP
+      function: fetchActiveSopFn
+      actionVerb: GET
+      description: >
+        Retrieves the active Confluence safety SOP content, page ID, and last
+        review date for a workstation ID.
+      inputs:
+        workstationId:
+          title: Workstation ID
+          type: string
+          required: true
+          description: "Plant bay identifier (e.g., BAY-04-PRESS)"
+
+    - key: draft-sop-revision
+      name: Draft Confluence SOP revision
+      function: draftSopRevisionFn
+      actionVerb: CREATE
+      description: >
+        Creates a draft Confluence child page proposing redlined SOP updates and
+        ISO 45001:2018 clause references for qualified EHS sign-off.
+      inputs:
+        parentPageId:
+          title: Parent SOP Page ID
+          type: string
+          required: true
+          description: "Confluence page ID of the active SOP"
+        workstationId:
+          title: Workstation ID
+          type: string
+          required: true
+          description: "Plant bay identifier"
+        proposedChanges:
+          title: Proposed SOP Changes
+          type: string
+          required: true
+          description: "Structured summary of engineering and administrative SOP updates"
+
+    - key: create-pm-work-order
+      name: Create preventive maintenance work order
+      function: createPmWorkOrderFn
+      actionVerb: CREATE
+      description: >
+        Opens a Jira Preventive Maintenance work order linked to the recurring
+        near-miss cluster and unreviewed equipment change.
+      inputs:
+        workstationId:
+          title: Workstation ID
+          type: string
+          required: true
+          description: "Plant bay identifier"
+        summary:
+          title: Work Order Summary
+          type: string
+          required: true
+          description: "Concise preventive maintenance action title"
+        evidence:
+          title: Root Cause Evidence
+          type: string
+          required: true
+          description: "Summary of deterministic drift score, linked tickets, and MoC
+            change"
+
+  function:
+    - key: panel-resolver
+      handler: resolvers/panel.handler
+    - key: dashboard-resolver
+      handler: resolvers/dashboard.handler
+    - key: evaluateDriftFn
+      handler: actions/drift.evaluateWorkstationDriftAction
+    - key: fetchActiveSopFn
+      handler: actions/sop.fetchActiveSopAction
+    - key: draftSopRevisionFn
+      handler: actions/sop.draftSopRevisionAction
+    - key: createPmWorkOrderFn
+      handler: actions/maintenance.createPmWorkOrderAction
+
+resources:
+  - key: panel-ui
+    path: src/frontend/panel.tsx
+  - key: dashboard-ui
+    path: src/frontend/dashboard.tsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence
+    - storage:app

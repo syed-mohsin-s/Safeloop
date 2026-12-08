@@ -1,0 +1,357 @@
+import api, { route } from '@forge/api';
+
+export interface AdfTextNode {
+  type: 'text';
+  text: string;
+}
+
+export interface AdfParagraphNode {
+  type: 'paragraph';
+  content: AdfTextNode[];
+}
+
+export interface AdfDocument {
+  version: 1;
+  type: 'doc';
+  content: AdfParagraphNode[];
+}
+
+export interface JiraIssueTypeOption {
+  id: string;
+  name: string;
+  subtask: boolean;
+}
+
+export interface CreateJiraIssueParams {
+  projectKey: string;
+  summary: string;
+  descriptionParagraphs: string[];
+  labels?: string[];
+}
+
+export interface JiraSearchResultIssue {
+  id: string;
+  key: string;
+  fields?: {
+    summary?: string;
+    labels?: string[];
+  };
+}
+
+export interface ConfluenceSpaceSummary {
+  id: string;
+  key?: string;
+  name: string;
+}
+
+export interface ConfluencePageResult {
+  id: string;
+  title: string;
+  status: string;
+  bodyHtml: string;
+}
+
+export type ConfluenceProbeResult<T> =
+  | { available: true; data: T }
+  | { available: false; statusCode?: number; reason: string };
+
+const CONFLUENCE_FALLBACK_STATUSES = new Set([401, 403, 404]);
+
+export function buildAdfDocument(paragraphs: string[]): AdfDocument {
+  const nonEmpty = paragraphs.map((text) => text.trim()).filter(Boolean);
+  const content: AdfParagraphNode[] = (nonEmpty.length > 0 ? nonEmpty : ['No details provided.']).map(
+    (text) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text }],
+    }),
+  );
+
+  return {
+    version: 1,
+    type: 'doc',
+    content,
+  };
+}
+
+export function selectPreferredIssueType(issueTypes: JiraIssueTypeOption[]): JiraIssueTypeOption {
+  const nonSubtasks = issueTypes.filter((issueType) => !issueType.subtask);
+  if (nonSubtasks.length === 0) {
+    throw new Error('No non-subtask Jira issue types are available in the target project.');
+  }
+
+  const incident = nonSubtasks.find((t) => t.name.trim().toLowerCase() === 'incident');
+  if (incident) {
+    return incident;
+  }
+
+  const task = nonSubtasks.find((t) => t.name.trim().toLowerCase() === 'task');
+  if (task) {
+    return task;
+  }
+
+  return nonSubtasks[0]!;
+}
+
+export async function getProjectIssueType(projectKey: string): Promise<JiraIssueTypeOption> {
+  const response = await api.asUser().requestJira(route`/rest/api/3/project/${projectKey}`, {
+    headers: { Accept: 'application/json' },
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(
+      `Jira project lookup failed for ${projectKey} (${response.status}): ${text}`,
+    );
+  }
+
+  const data = (await response.json()) as { issueTypes?: JiraIssueTypeOption[] };
+  return selectPreferredIssueType(data.issueTypes ?? []);
+}
+
+export async function createJiraIssue(params: CreateJiraIssueParams): Promise<{ id: string; key: string }> {
+  const issueType = await getProjectIssueType(params.projectKey);
+  const response = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      fields: {
+        project: { key: params.projectKey },
+        summary: params.summary,
+        issuetype: { id: issueType.id },
+        description: buildAdfDocument(params.descriptionParagraphs),
+        ...(params.labels && params.labels.length > 0 ? { labels: params.labels } : {}),
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Jira issue creation failed (${response.status}): ${text}`);
+  }
+
+  const created = (await response.json()) as { id: string; key: string };
+  return created;
+}
+
+export async function linkJiraIssues(
+  inwardIssueKey: string,
+  outwardIssueKey: string,
+  linkTypeName = 'Relates',
+): Promise<boolean> {
+  const response = await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      type: { name: linkTypeName },
+      inwardIssue: { key: inwardIssueKey },
+      outwardIssue: { key: outwardIssueKey },
+    }),
+  });
+
+  return response.ok;
+}
+
+export async function searchJiraIssuesByJql(
+  jql: string,
+  maxResults = 25,
+): Promise<JiraSearchResultIssue[]> {
+  const response = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      jql,
+      maxResults,
+      fields: ['summary', 'labels'],
+    }),
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Jira JQL search failed (${response.status}): ${text}`);
+  }
+
+  const data = (await response.json()) as { issues?: JiraSearchResultIssue[] };
+  return data.issues ?? [];
+}
+
+function toUnavailableResult<T>(statusCode: number | undefined, reason: string): ConfluenceProbeResult<T> {
+  return {
+    available: false,
+    ...(statusCode !== undefined ? { statusCode } : {}),
+    reason,
+  };
+}
+
+export async function getConfluenceSpaces(): Promise<ConfluenceProbeResult<ConfluenceSpaceSummary[]>> {
+  try {
+    const response = await api.asUser().requestConfluence(route`/wiki/api/v2/spaces?limit=10`, {
+      headers: { Accept: 'application/json' },
+    });
+
+    if (!response.ok) {
+      if (CONFLUENCE_FALLBACK_STATUSES.has(response.status)) {
+        return toUnavailableResult(response.status, `Confluence returned ${response.status}`);
+      }
+      return toUnavailableResult(response.status, `Confluence spaces error (${response.status})`);
+    }
+
+    const data = (await response.json()) as { results?: ConfluenceSpaceSummary[] };
+    return { available: true, data: data.results ?? [] };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return toUnavailableResult(undefined, `Confluence unavailable: ${message}`);
+  }
+}
+
+export async function getConfluencePage(
+  pageId: string,
+): Promise<ConfluenceProbeResult<ConfluencePageResult>> {
+  try {
+    const response = await api
+      .asUser()
+      .requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=storage`, {
+        headers: { Accept: 'application/json' },
+      });
+
+    if (!response.ok) {
+      if (CONFLUENCE_FALLBACK_STATUSES.has(response.status)) {
+        return toUnavailableResult(response.status, `Confluence returned ${response.status}`);
+      }
+      return toUnavailableResult(response.status, `Confluence page read failed (${response.status})`);
+    }
+
+    const page = (await response.json()) as {
+      id: string;
+      title: string;
+      status?: string;
+      body?: { storage?: { value?: string } };
+    };
+
+    return {
+      available: true,
+      data: {
+        id: page.id,
+        title: page.title,
+        status: page.status ?? 'current',
+        bodyHtml: page.body?.storage?.value ?? '',
+      },
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return toUnavailableResult(undefined, `Confluence unavailable: ${message}`);
+  }
+}
+
+export async function findConfluencePageByTitle(
+  spaceId: string,
+  title: string,
+): Promise<ConfluenceProbeResult<ConfluencePageResult | null>> {
+  try {
+    const response = await api
+      .asUser()
+      .requestConfluence(
+        route`/wiki/api/v2/pages?space-id=${spaceId}&title=${title}&status=current&body-format=storage`,
+        { headers: { Accept: 'application/json' } },
+      );
+
+    if (!response.ok) {
+      if (CONFLUENCE_FALLBACK_STATUSES.has(response.status)) {
+        return toUnavailableResult(response.status, `Confluence returned ${response.status}`);
+      }
+      return toUnavailableResult(response.status, `Confluence page lookup failed (${response.status})`);
+    }
+
+    const data = (await response.json()) as {
+      results?: Array<{
+        id: string;
+        title: string;
+        status?: string;
+        body?: { storage?: { value?: string } };
+      }>;
+    };
+
+    const match = (data.results ?? []).find(
+      (page) => page.title === title && page.status !== 'trashed',
+    );
+    if (!match) {
+      return { available: true, data: null };
+    }
+
+    return {
+      available: true,
+      data: {
+        id: match.id,
+        title: match.title,
+        status: match.status ?? 'current',
+        bodyHtml: match.body?.storage?.value ?? '',
+      },
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return toUnavailableResult(undefined, `Confluence unavailable: ${message}`);
+  }
+}
+
+export async function createConfluencePage(params: {
+  spaceId: string;
+  title: string;
+  bodyHtml: string;
+  status?: 'current' | 'draft';
+  parentId?: string;
+}): Promise<ConfluenceProbeResult<ConfluencePageResult>> {
+  try {
+    const response = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        spaceId: params.spaceId,
+        status: params.status ?? 'current',
+        title: params.title,
+        ...(params.parentId ? { parentId: params.parentId } : {}),
+        body: {
+          representation: 'storage',
+          value: params.bodyHtml,
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      if (CONFLUENCE_FALLBACK_STATUSES.has(response.status)) {
+        return toUnavailableResult(response.status, `Confluence returned ${response.status}`);
+      }
+      return toUnavailableResult(response.status, `Confluence page creation failed (${response.status})`);
+    }
+
+    const page = (await response.json()) as {
+      id: string;
+      title: string;
+      status?: string;
+      body?: { storage?: { value?: string } };
+    };
+
+    return {
+      available: true,
+      data: {
+        id: page.id,
+        title: page.title,
+        status: page.status ?? (params.status ?? 'current'),
+        bodyHtml: page.body?.storage?.value ?? params.bodyHtml,
+      },
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return toUnavailableResult(undefined, `Confluence unavailable: ${message}`);
+  }
+}
