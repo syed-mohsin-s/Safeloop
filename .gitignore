@@ -1,7 +1,32 @@
+# Dependencies
 node_modules/
+
+# Build & TypeScript outputs
 dist/
-coverage/
-.forge/
+build/
 *.tsbuildinfo
+
+# Test coverage
+coverage/
+
+# Atlassian Forge CLI
+.forge/
+
+# Environment & local secrets
 .env
 .env.*
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local agent instructions
+AGENTS.md
+.agents/
