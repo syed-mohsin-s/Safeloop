@@ -64,8 +64,10 @@ Zero Custom UI iframes and zero `graph:connector` dependencies—built entirely 
 - **`rovo:mcp` (`safeloop-ehs-mcp` — `SafeLoop Plant Safety MCP`)** publishes **only read-only (`GET`) tools** (`evaluate-workstation-drift` and `fetch-active-sop`) externally at `https://mcp.atlassian.com/forge/f569e99d-8564-424d-bd84-2d99be311944` over Atlassian OAuth 2.1. Write operations stay isolated behind interactive human confirmation in Forge UI/Rovo.
 - Paired with an open-source MIT-licensed client skill at [`mcp-client-skill/SKILL.md`](mcp-client-skill/SKILL.md) for Claude Code, Cursor, and any MCP-compatible host.
 
-### 5. Confluence Resilience & Fallback
-When Confluence is present, SafeLoop provisions and reuses live Confluence REST API v2 SOP pages on seed/reset (`CONFLUENCE`). When Confluence is absent, unlicensed, or returns access errors, SafeLoop operates seamlessly in **`KVS_FALLBACK_NO_CONFLUENCE`** Jira-only mode backed by `@forge/kvs`.
+### 5. Live Jira Ingestion, Confluence Version Tracking & Closed-Loop Sign-Off
+- **Live Jira Near-Miss & MoC Ingestion:** Any Jira issue created in the project with a bay label (e.g., `BAY-04-PRESS`) is ingested live via JQL (`source: 'JIRA'`). Add a mechanism label (`fluid_leak`, `pneumatic_leak`, `pinch_point`, `electrical`, `ergonomic`, `lighting`, `housekeeping`), optional severity labels (`high-energy`, `line-stop`, `e-stop`), or `moc-change` for post-SOP equipment modifications.
+- **Confluence Version Tracking & Strict 403 Handling:** When Confluence is connected, SafeLoop tracks the seeded page `version.number` and treats an SOP as newly reviewed only when the live Confluence version increments above the baseline. If Confluence returns `401`/`403`, SafeLoop withholds cached content and returns an access-denied error; when Confluence is uninstalled or returns `404`, it falls back cleanly to Jira-only Forge storage.
+- **Human-Only EHS Sign-Off:** Jira Project Administrators (`ADMINISTER_PROJECTS`) can close the loop in the Command Center via **Record Sign-Off**, selecting covered MoC items and entering a mandatory review note stored with their `accountId` and timestamp.
 
 ---
 

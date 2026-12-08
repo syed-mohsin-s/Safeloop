@@ -31,6 +31,13 @@ export interface SopDraftRevisionRecord {
   storageMode: StorageMode;
 }
 
+export interface EhsSignOffAuditEntry {
+  signedOffByAccountId: string;
+  signedOffAt: string;
+  note: string;
+  reviewedChangeIds: string[];
+}
+
 export interface WorkstationRecord {
   workstationId: string;
   projectKey: string;
@@ -39,7 +46,9 @@ export interface WorkstationRecord {
   sop: SopMetadata;
   sopBodyHtml: string;
   storageMode: StorageMode;
+  resetAt?: string;
   draftRevisions?: SopDraftRevisionRecord[];
+  signOffHistory?: EhsSignOffAuditEntry[];
 }
 
 export interface PlantSeedState {

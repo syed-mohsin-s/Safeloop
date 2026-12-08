@@ -20,15 +20,26 @@ export const ISO_45001_CATALOG: Record<Iso45001Clause, string> = {
 
 const MECHANISM_ALIASES: Record<string, string> = {
   fluid_leak: 'fluid_leak',
+  'fluid leak': 'fluid_leak',
   hydraulic_leak: 'fluid_leak',
-  hydraulic_fluid_leak: 'fluid_leak',
+  'hydraulic leak': 'fluid_leak',
+  'hydraulic fluid leak': 'fluid_leak',
+  'hydraulic fluid': 'fluid_leak',
+  'hydraulic spray': 'fluid_leak',
   oil_leak: 'fluid_leak',
+  'oil leak': 'fluid_leak',
   coolant_leak: 'fluid_leak',
+  'coolant leak': 'fluid_leak',
+  pneumatic_leak: 'pneumatic_leak',
+  'pneumatic leak': 'pneumatic_leak',
+  'compressed air leak': 'pneumatic_leak',
+  'air leak': 'pneumatic_leak',
   pinch_point: 'pinch_point',
+  'pinch point': 'pinch_point',
   crush: 'pinch_point',
   entanglement: 'pinch_point',
   electrical: 'electrical',
-  arc_flash: 'electrical',
+  'arc flash': 'electrical',
   shock: 'electrical',
   ergonomic: 'ergonomic',
   ergonomics: 'ergonomic',
@@ -38,30 +49,55 @@ const MECHANISM_ALIASES: Record<string, string> = {
   housekeeping: 'housekeeping',
   slip: 'housekeeping',
   trip: 'housekeeping',
-  slip_trip: 'housekeeping',
+  'slip trip': 'housekeeping',
 };
 
-export function canonicalizeMechanism(raw: string | undefined): string {
-  const cleaned = (raw ?? '')
+const SUMMARY_MECHANISM_PATTERNS: Array<[RegExp, string]> = [
+  [/\b(?:hydraulic|oil|coolant|fluid)\s+(?:leak|weeping|spray|pooling)\b/, 'fluid_leak'],
+  [/\b(?:compressed\s+air|pneumatic|air)\s+leak\b/, 'pneumatic_leak'],
+  [/\b(?:pinch\s+point|crush|entanglement)\b/, 'pinch_point'],
+  [/\b(?:arc\s+flash|electrical|shock)\b/, 'electrical'],
+  [/\b(?:ergonomic|ergonomics|strain)\b/, 'ergonomic'],
+  [/\b(?:lighting|light\s+out|flickering)\b/, 'lighting'],
+  [/\b(?:housekeeping|slip|trip|pallet\s+wrap|spatter)\b/, 'housekeeping'],
+];
+
+function cleanMechanismInput(raw: string | undefined): string {
+  return (raw ?? '')
     .trim()
     .toLowerCase()
-    .replace(/[-/]+/g, ' ')
+    .replace(/[-/_]+/g, ' ')
     .replace(/\s+/g, ' ');
+}
+
+export function matchKnownMechanism(raw: string | undefined): string | null {
+  const cleaned = cleanMechanismInput(raw);
   if (!cleaned) {
-    return 'unspecified';
+    return null;
   }
-  const underscored = cleaned.replace(/\s+/g, '_');
-  const alias = MECHANISM_ALIASES[underscored];
-  if (alias) {
-    return alias;
+  return MECHANISM_ALIASES[cleaned] ?? MECHANISM_ALIASES[cleaned.replace(/\s+/g, '_')] ?? null;
+}
+
+export function matchKnownMechanismInText(text: string | undefined): string | null {
+  const cleaned = cleanMechanismInput(text);
+  if (!cleaned) {
+    return null;
   }
-  if (cleaned.includes('leak') || cleaned.includes('spray') || cleaned.includes('weeping')) {
-    return 'fluid_leak';
+  for (const [pattern, canonical] of SUMMARY_MECHANISM_PATTERNS) {
+    if (pattern.test(cleaned)) {
+      return canonical;
+    }
   }
-  if (cleaned.includes('pinch') || cleaned.includes('crush')) {
-    return 'pinch_point';
+  return null;
+}
+
+export function canonicalizeMechanism(raw: string | undefined): string {
+  const known = matchKnownMechanism(raw);
+  if (known) {
+    return known;
   }
-  return underscored;
+  const cleaned = cleanMechanismInput(raw);
+  return cleaned ? cleaned.replace(/\s+/g, '_') : 'unspecified';
 }
 
 function toTimestampMs(value: string | Date): number {

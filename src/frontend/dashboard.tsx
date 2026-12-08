@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
+  Checkbox,
   DynamicTable,
   ErrorMessage,
   Heading,
@@ -52,6 +53,7 @@ const DEFAULT_BAY_OPTIONS: SelectOption[] = [
 
 const MECHANISM_OPTIONS: SelectOption[] = [
   { label: 'Fluid / Hydraulic Leak', value: 'fluid_leak' },
+  { label: 'Pneumatic / Compressed Air Leak', value: 'pneumatic_leak' },
   { label: 'Pinch Point / Crush', value: 'pinch_point' },
   { label: 'Electrical Hazard', value: 'electrical' },
   { label: 'Ergonomic Strain', value: 'ergonomic' },
@@ -74,7 +76,7 @@ const SCORECARD_HEAD: NonNullable<DynamicTableProps['head']> = {
 
 function buildScorecardRows(
   bays: CommandCenterBaySummary[],
-  onRequestSignOff: (workstationId: string) => void,
+  onRequestSignOff: (bay: CommandCenterBaySummary) => void,
   signingOffBay: string | null,
 ): NonNullable<DynamicTableProps['rows']> {
   return bays.map((bay) => {
@@ -104,7 +106,11 @@ function buildScorecardRows(
         },
         {
           key: `${bay.workstationId}-why`,
-          content: <Text size="small">{buildWhyThisScore(evaluation).replace(/^Why this score:\s*/, '')}</Text>,
+          content: (
+            <Text size="small">
+              {buildWhyThisScore(evaluation).replace(/^Why this score:\s*/, '')}
+            </Text>
+          ),
         },
         {
           key: `${bay.workstationId}-moc`,
@@ -129,7 +135,7 @@ function buildScorecardRows(
             <Button
               appearance="subtle"
               isDisabled={signingOffBay !== null}
-              onClick={() => onRequestSignOff(bay.workstationId)}
+              onClick={() => onRequestSignOff(bay)}
             >
               Record Sign-Off
             </Button>
@@ -165,7 +171,10 @@ const SafetyCommandCenter = () => {
   const [cmmsSuccessNotice, setCmmsSuccessNotice] =
     useState<SubmitExternalCmmsNearMissResponse | null>(null);
 
-  const [signOffModalBay, setSignOffModalBay] = useState<string | null>(null);
+  const [signOffModalBay, setSignOffModalBay] = useState<CommandCenterBaySummary | null>(null);
+  const [signOffNote, setSignOffNote] = useState<string>('');
+  const [selectedChangeIds, setSelectedChangeIds] = useState<string[]>([]);
+  const [signOffFormError, setSignOffFormError] = useState<string | null>(null);
   const [signingOffBay, setSigningOffBay] = useState<string | null>(null);
   const [signOffSuccess, setSignOffSuccess] = useState<RecordEhsSignOffResponse | null>(null);
 
@@ -271,22 +280,45 @@ const SafetyCommandCenter = () => {
     }
   };
 
+  const handleOpenSignOffModal = (bay: CommandCenterBaySummary) => {
+    setSignOffModalBay(bay);
+    setSignOffNote('');
+    setSelectedChangeIds(bay.unreviewedChanges.map((change) => change.id));
+    setSignOffFormError(null);
+  };
+
+  const toggleChangeSelection = (changeId: string, checked: boolean) => {
+    setSelectedChangeIds((prev) =>
+      checked ? [...new Set([...prev, changeId])] : prev.filter((id) => id !== changeId),
+    );
+  };
+
   const handleConfirmEhsSignOff = async () => {
     if (!signOffModalBay) {
       return;
     }
-    const targetBay = signOffModalBay;
+    const trimmedNote = signOffNote.trim();
+    if (!trimmedNote) {
+      setSignOffFormError('Please enter an EHS review note before recording sign-off.');
+      return;
+    }
+
+    const targetBay = signOffModalBay.workstationId;
     setSigningOffBay(targetBay);
+    setSignOffFormError(null);
     setErrorMessage(null);
     try {
       const response = await invokeResolver<RecordEhsSignOffResponse>('recordEhsSignOff', {
         workstationId: targetBay,
+        note: trimmedNote,
+        changeIds: selectedChangeIds,
       });
       setData(response.commandCenterData);
       setSignOffSuccess(response);
       setSignOffModalBay(null);
+      setSignOffNote('');
     } catch (err) {
-      setErrorMessage(
+      setSignOffFormError(
         err instanceof Error ? err.message : `Failed to record EHS sign-off for ${targetBay}.`,
       );
     } finally {
@@ -410,7 +442,7 @@ const SafetyCommandCenter = () => {
         >
           <Stack space="space.050">
             <Text>
-              {`SOP review date updated and pending equipment changes marked reviewed. New drift score: ${signOffSuccess.evaluation.score} / 100 (${formatTierLabel(signOffSuccess.evaluation.tier)}).`}
+              {`Recorded by ${signOffSuccess.signOffEntry.signedOffByAccountId} — "${signOffSuccess.signOffEntry.note}". New drift score: ${signOffSuccess.evaluation.score} / 100 (${formatTierLabel(signOffSuccess.evaluation.tier)}).`}
             </Text>
             <Text size="small">{signOffSuccess.humanDecisionNotice}</Text>
           </Stack>
@@ -444,7 +476,7 @@ const SafetyCommandCenter = () => {
           <Heading size="medium">Bay-by-Bay SOP Drift Scorecard</Heading>
           <DynamicTable
             head={SCORECARD_HEAD}
-            rows={buildScorecardRows(data?.bays ?? [], setSignOffModalBay, signingOffBay)}
+            rows={buildScorecardRows(data?.bays ?? [], handleOpenSignOffModal, signingOffBay)}
             emptyView={
               <Text color="color.text.subtle">
                 Seed the 3-bay AutoPress Mfg. demo plant to view live deterministic drift scores.
@@ -550,21 +582,54 @@ const SafetyCommandCenter = () => {
 
       <ModalTransition>
         {signOffModalBay ? (
-          <Modal onClose={() => setSignOffModalBay(null)} width="small">
+          <Modal onClose={() => setSignOffModalBay(null)} width="medium">
             <ModalHeader>
-              <ModalTitle>{`Record Qualified EHS Sign-Off — ${signOffModalBay}`}</ModalTitle>
+              <ModalTitle>{`Record Qualified EHS Sign-Off — ${signOffModalBay.workstationId}`}</ModalTitle>
             </ModalHeader>
             <ModalBody>
-              <Stack space="space.100">
+              <Stack space="space.150">
                 <Text>
-                  Confirm that a qualified EHS engineer has reviewed and published the updated SOP
-                  and verified all pending post-SOP equipment changes for this bay.
+                  Requires Jira Project Admin permission. Confirm that a qualified EHS engineer has
+                  reviewed and published the updated SOP for this bay.
                 </Text>
+
+                {signOffModalBay.unreviewedChanges.length > 0 ? (
+                  <Stack space="space.075">
+                    <Label labelFor="signoff-moc-list">
+                      Select Pending Equipment Changes Covered by This Review
+                    </Label>
+                    {signOffModalBay.unreviewedChanges.map((change) => (
+                      <Checkbox
+                        key={change.id}
+                        value={change.id}
+                        isChecked={selectedChangeIds.includes(change.id)}
+                        label={`${change.issueKey ? `${change.issueKey} (${change.code})` : change.code}: ${change.description}`}
+                        onChange={(event) =>
+                          toggleChangeSelection(change.id, Boolean(event?.target?.checked))
+                        }
+                      />
+                    ))}
+                  </Stack>
+                ) : null}
+
+                <Stack space="space.050">
+                  <Label labelFor="signoff-note-input">EHS Review &amp; Sign-Off Note</Label>
+                  <Textfield
+                    id="signoff-note-input"
+                    name="note"
+                    value={signOffNote}
+                    placeholder="e.g., Published SOP v2 with 3,500 PSI seal rating and LOTO check"
+                    onChange={(event) => setSignOffNote(String(event?.target?.value ?? ''))}
+                  />
+                </Stack>
+
                 <Text size="small" color="color.text.subtle">
-                  This human-only action updates the SOP review timestamp and marks pending
-                  Management of Change items as reviewed. Physical LOTO verification remains
-                  required before production restart.
+                  Your Atlassian account ID, timestamp, review note, and selected MoC items are
+                  stored in site-scoped Forge storage for ISO 45001 audit traceability. Physical
+                  LOTO verification remains mandatory before production restart.
                 </Text>
+
+                {signOffFormError ? <ErrorMessage>{signOffFormError}</ErrorMessage> : null}
               </Stack>
             </ModalBody>
             <ModalFooter>
@@ -577,7 +642,7 @@ const SafetyCommandCenter = () => {
               </Button>
               <LoadingButton
                 appearance="primary"
-                isLoading={signingOffBay === signOffModalBay}
+                isLoading={signingOffBay === signOffModalBay.workstationId}
                 onClick={() => void handleConfirmEhsSignOff()}
               >
                 Confirm EHS Sign-Off

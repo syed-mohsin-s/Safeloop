@@ -20,6 +20,7 @@ export interface SopMetadata {
   pageId?: string | null;
   title?: string;
   lastReviewedAt: string | Date;
+  versionNumber?: number;
 }
 
 export interface DriftEvaluationInput {

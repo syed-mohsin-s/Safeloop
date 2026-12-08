@@ -7,7 +7,7 @@ import {
   WINDOW_DAYS,
 } from '../domain/driftEngine';
 import type { DriftEvaluationResult } from '../domain/types';
-import { userCanAccessProject } from '../services/atlassianClient';
+import { userCanAccessProject, userHasProjectPermission } from '../services/atlassianClient';
 import {
   importExternalCmmsNearMiss,
   type CmmsIntakeEvaluationResult,
@@ -20,6 +20,7 @@ import {
   getWorkstationRecord,
   setWorkstationRecord,
   toDriftEvaluationInput,
+  type EhsSignOffAuditEntry,
   type StorageMode,
   type WorkstationRecord,
 } from '../services/storage';
@@ -41,6 +42,7 @@ export interface CommandCenterBaySummary {
   evaluation: DriftEvaluationResult;
   unreviewedChanges: UnreviewedChangeSummary[];
   unreviewedMocLabels: string[];
+  lastSignOff: EhsSignOffAuditEntry | null;
 }
 
 export interface CommandCenterData {
@@ -67,6 +69,7 @@ export interface SubmitExternalCmmsNearMissResponse {
 export interface RecordEhsSignOffResponse {
   workstationId: string;
   signedOffAt: string;
+  signOffEntry: EhsSignOffAuditEntry;
   evaluation: DriftEvaluationResult;
   commandCenterData: CommandCenterData;
   humanDecisionNotice: string;
@@ -160,6 +163,7 @@ async function buildCommandCenterData(
         ? `${change.issueKey} (${change.code})`
         : change.issueKey || change.code || change.id,
     );
+    const history = record.signOffHistory ?? [];
 
     bays.push({
       workstationId: record.workstationId,
@@ -170,6 +174,7 @@ async function buildCommandCenterData(
       evaluation,
       unreviewedChanges,
       unreviewedMocLabels,
+      lastSignOff: history.length > 0 ? history[history.length - 1]! : null,
     });
 
     chartData.push(...aggregateBayChartData(record, cutoffMs));
@@ -228,8 +233,10 @@ resolver.define('getCommandCenterData', async (req): Promise<CommandCenterData> 
 
 resolver.define('seedDemoPlant', async (req): Promise<SeedDemoPlantResponse> => {
   const projectKey = await resolveProjectKey(req);
-  if (!(await userCanAccessProject(projectKey))) {
-    throw new Error(`Access denied: you do not have permission to seed project ${projectKey}.`);
+  if (!(await userHasProjectPermission(projectKey, 'ADMINISTER_PROJECTS'))) {
+    throw new Error(
+      `Access denied: ADMINISTER_PROJECTS permission is required to seed or reset demo data in ${projectKey}.`,
+    );
   }
   const seedResult = await seedAutoPressDemo(projectKey, {
     forceReset: Boolean(req.payload?.forceReset),
@@ -246,8 +253,10 @@ resolver.define(
   'submitExternalCmmsNearMiss',
   async (req): Promise<SubmitExternalCmmsNearMissResponse> => {
     const projectKey = await resolveProjectKey(req);
-    if (!(await userCanAccessProject(projectKey))) {
-      throw new Error(`Access denied: you do not have permission to submit near-misses in ${projectKey}.`);
+    if (!(await userHasProjectPermission(projectKey, 'EDIT_ISSUES'))) {
+      throw new Error(
+        `Access denied: EDIT_ISSUES permission is required to submit CMMS near-misses in ${projectKey}.`,
+      );
     }
     const input = validateCmmsInput(req.payload);
     const evaluation = await importExternalCmmsNearMiss(projectKey, input);
@@ -264,8 +273,10 @@ resolver.define(
 
 resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffResponse> => {
   const projectKey = await resolveProjectKey(req);
-  if (!(await userCanAccessProject(projectKey))) {
-    throw new Error(`Access denied: you do not have permission to record EHS sign-off in ${projectKey}.`);
+  if (!(await userHasProjectPermission(projectKey, 'ADMINISTER_PROJECTS'))) {
+    throw new Error(
+      `Access denied: ADMINISTER_PROJECTS permission is required to record qualified EHS sign-off in ${projectKey}.`,
+    );
   }
 
   const workstationId =
@@ -274,32 +285,68 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
     throw new Error('workstationId is required to record EHS sign-off.');
   }
 
-  const record = await getWorkstationRecord(workstationId, projectKey);
-  if (!record) {
+  const note = typeof req.payload?.note === 'string' ? req.payload.note.trim() : '';
+  if (!note) {
+    throw new Error('A sign-off review note is required to record qualified EHS sign-off.');
+  }
+
+  const requestedChangeIds = Array.isArray(req.payload?.changeIds)
+    ? req.payload.changeIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+    : null;
+
+  const storedRecord = await getWorkstationRecord(workstationId, projectKey);
+  if (!storedRecord) {
     throw new Error(`Workstation "${workstationId}" was not found in project ${projectKey}.`);
   }
 
+  const hydratedBeforeSignOff = await hydrateLiveAtlassianSignals(storedRecord);
   const signedOffAt = new Date().toISOString();
+  const accountId =
+    typeof req.context?.accountId === 'string' && req.context.accountId.trim()
+      ? req.context.accountId.trim()
+      : 'unknown';
+
+  const selectedSet = requestedChangeIds ? new Set(requestedChangeIds) : null;
+  const reviewedChangeIds: string[] = [];
+
+  const updatedChanges = hydratedBeforeSignOff.changes.map((change) => {
+    const isTargeted =
+      !change.reviewedInSop &&
+      (selectedSet === null ||
+        selectedSet.has(change.id) ||
+        (change.issueKey ? selectedSet.has(change.issueKey) : false));
+    if (isTargeted) {
+      reviewedChangeIds.push(change.issueKey ?? change.id);
+      return { ...change, reviewedInSop: true };
+    }
+    return change;
+  });
+
+  const signOffEntry: EhsSignOffAuditEntry = {
+    signedOffByAccountId: accountId,
+    signedOffAt,
+    note,
+    reviewedChangeIds,
+  };
+
   const updatedRecord: WorkstationRecord = {
-    ...record,
+    ...hydratedBeforeSignOff,
     sop: {
-      ...record.sop,
+      ...hydratedBeforeSignOff.sop,
       lastReviewedAt: signedOffAt,
     },
-    changes: record.changes.map((change) => ({
-      ...change,
-      reviewedInSop: true,
-    })),
+    changes: updatedChanges,
+    signOffHistory: [...(hydratedBeforeSignOff.signOffHistory ?? []), signOffEntry],
   };
 
   await setWorkstationRecord(updatedRecord);
-  const hydrated = await hydrateLiveAtlassianSignals(updatedRecord);
-  const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(hydrated));
+  const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(updatedRecord));
   const commandCenterData = await buildCommandCenterData(projectKey);
 
   return {
-    workstationId: hydrated.workstationId,
+    workstationId: updatedRecord.workstationId,
     signedOffAt,
+    signOffEntry,
     evaluation,
     commandCenterData,
     humanDecisionNotice: HUMAN_DECISION_NOTICE,

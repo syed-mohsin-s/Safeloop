@@ -150,13 +150,16 @@ export async function fetchActiveSopAction(
       content = livePage.data.bodyHtml || record.sopBodyHtml;
       title = livePage.data.title || title;
       storageMode = 'CONFLUENCE';
-      pageUrl = livePage.data.webUiPath ? `/wiki${livePage.data.webUiPath}` : null;
-      if (livePage.data.lastUpdatedAt) {
-        const liveMs = Date.parse(livePage.data.lastUpdatedAt);
-        const storedMs = Date.parse(lastReviewedAt);
-        if (Number.isFinite(liveMs) && (!Number.isFinite(storedMs) || liveMs > storedMs)) {
-          lastReviewedAt = livePage.data.lastUpdatedAt;
-        }
+      pageUrl = livePage.data.pageUrl ?? null;
+      const baselineVersion = record.sop.versionNumber;
+      const liveVersion = livePage.data.versionNumber;
+      if (
+        typeof liveVersion === 'number' &&
+        typeof baselineVersion === 'number' &&
+        liveVersion > baselineVersion &&
+        livePage.data.lastUpdatedAt
+      ) {
+        lastReviewedAt = livePage.data.lastUpdatedAt;
       }
     } else if (livePage.statusCode === 401 || livePage.statusCode === 403) {
       return {
@@ -276,7 +279,7 @@ export async function draftSopRevisionAction(
         workstationId: record.workstationId,
         parentPageId: resolvedParentId,
         pageId: createdPage.data.id,
-        pageUrl: createdPage.data.webUiPath ? `/wiki${createdPage.data.webUiPath}` : null,
+        pageUrl: createdPage.data.pageUrl ?? null,
         title: createdPage.data.title,
         status: createdPage.data.status,
         storageMode: 'CONFLUENCE',

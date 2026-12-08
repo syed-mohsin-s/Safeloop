@@ -3,6 +3,8 @@ import {
   canonicalizeMechanism,
   evaluateWorkstationDrift,
   HUMAN_DECISION_NOTICE,
+  matchKnownMechanism,
+  matchKnownMechanismInText,
   MS_PER_DAY,
 } from '../src/domain/driftEngine';
 
@@ -56,14 +58,19 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
     expect(result.humanDecisionNotice).toBe(HUMAN_DECISION_NOTICE);
   });
 
-  it('clusters mechanism aliases such as hydraulic leak and fluid_leak deterministically', () => {
-    expect(canonicalizeMechanism('hydraulic leak')).toBe('fluid_leak');
-    expect(canonicalizeMechanism('Oil-Leak')).toBe('fluid_leak');
-    expect(canonicalizeMechanism('manifold weeping detected')).toBe('fluid_leak');
-    expect(canonicalizeMechanism('finger pinch hazard')).toBe('pinch_point');
-    expect(canonicalizeMechanism(undefined)).toBe('unspecified');
+  it('clusters liquid leak aliases as fluid_leak without conflating compressed air leaks', () => {
+    expect(matchKnownMechanism('hydraulic leak')).toBe('fluid_leak');
+    expect(matchKnownMechanism('Oil-Leak')).toBe('fluid_leak');
+    expect(matchKnownMechanism('compressed air leak')).toBe('pneumatic_leak');
+    expect(matchKnownMechanism('urgent')).toBeNull();
+    expect(matchKnownMechanism(undefined)).toBeNull();
+    expect(matchKnownMechanismInText('Hydraulic leak near manifold')).toBe('fluid_leak');
+    expect(matchKnownMechanismInText('Compressed air leak at regulator')).toBe('pneumatic_leak');
+    expect(matchKnownMechanismInText('Unrelated note')).toBeNull();
+    expect(matchKnownMechanismInText('')).toBeNull();
+    expect(canonicalizeMechanism('   ')).toBe('unspecified');
 
-    const result = evaluateWorkstationDrift({
+    const liquidCluster = evaluateWorkstationDrift({
       workstationId: 'BAY-ALIAS',
       now: FIXED_NOW,
       nearMissTickets: [
@@ -75,10 +82,26 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
       sop: { lastReviewedAt: daysAgo(20) },
     });
 
-    expect(result.dominantMechanism).toBe('fluid_leak');
-    expect(result.dominantClusterCount).toBe(3);
-    expect(result.breakdown.mechanismClusterPts).toBe(40);
-    expect(result.driftConfirmed).toBe(true);
+    expect(liquidCluster.dominantMechanism).toBe('fluid_leak');
+    expect(liquidCluster.dominantClusterCount).toBe(3);
+    expect(liquidCluster.breakdown.mechanismClusterPts).toBe(40);
+    expect(liquidCluster.driftConfirmed).toBe(true);
+
+    // Compressed air leak + hydraulic leak must NOT cluster as fluid_leak.
+    const mixedLeaks = evaluateWorkstationDrift({
+      workstationId: 'BAY-MIXED-LEAK',
+      now: FIXED_NOW,
+      nearMissTickets: [
+        { id: 'EHS-10', mechanism: 'compressed air leak', reportedAt: daysAgo(2) },
+        { id: 'EHS-11', mechanism: 'hydraulic leak', reportedAt: daysAgo(3) },
+      ],
+      mocChanges: [],
+      sop: { lastReviewedAt: daysAgo(20) },
+    });
+
+    expect(mixedLeaks.driftConfirmed).toBe(false);
+    expect(mixedLeaks.dominantMechanism).toBeNull();
+    expect(mixedLeaks.breakdown.mechanismClusterPts).toBe(10);
   });
 
   it('scores BAY-07-ASSY as ELEVATED_WATCH (30) with driftConfirmed false and no dominant mechanism', () => {

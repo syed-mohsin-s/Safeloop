@@ -1,10 +1,16 @@
-import { canonicalizeMechanism, evaluateWorkstationDrift } from '../domain/driftEngine';
+import {
+  canonicalizeMechanism,
+  evaluateWorkstationDrift,
+  matchKnownMechanism,
+  matchKnownMechanismInText,
+} from '../domain/driftEngine';
 import type { DriftEvaluationInput, DriftEvaluationResult } from '../domain/types';
 import { getConfluencePage, searchJiraIssuesByJql } from './atlassianClient';
 import {
   getIssueWorkstationMapping,
   getWorkstationRecord,
   toDriftEvaluationInput,
+  type EquipmentChangeRecord,
   type NearMissRecord,
   type WorkstationRecord,
 } from './storage';
@@ -17,6 +23,7 @@ const RESERVED_LABELS = new Set([
   'preventive-maintenance',
   'high-energy',
   'line-stop',
+  'e-stop',
 ]);
 
 function inferMechanismFromJiraIssue(
@@ -25,24 +32,43 @@ function inferMechanismFromJiraIssue(
   workstationId: string,
 ): string {
   const bayLower = workstationId.toLowerCase();
-  const mechanismLabel = labels.find((label) => {
+  const candidateLabels = labels.filter((label) => {
     const lower = label.toLowerCase();
     return lower !== bayLower && !RESERVED_LABELS.has(lower);
   });
-  if (mechanismLabel) {
-    return canonicalizeMechanism(mechanismLabel);
+
+  // 1. Prefer the first label that maps to a known controlled-vocabulary mechanism.
+  for (const label of candidateLabels) {
+    const known = matchKnownMechanism(label);
+    if (known) {
+      return known;
+    }
   }
-  return canonicalizeMechanism(summary);
+
+  // 2. Fall back to known mechanism phrases in the issue summary.
+  const fromSummary = matchKnownMechanismInText(summary);
+  if (fromSummary) {
+    return fromSummary;
+  }
+
+  // 3. Last resort: first non-reserved label (if any), else 'unspecified'.
+  if (candidateLabels[0]) {
+    return canonicalizeMechanism(candidateLabels[0]);
+  }
+  return 'unspecified';
 }
 
 /**
- * Merges live Jira near-miss issues (via JQL) and Confluence SOP version dates
- * onto the stored WorkstationRecord so manual tickets and SOP edits affect scoring.
+ * Merges live Jira near-miss & MoC issues (via JQL) and Confluence SOP edits
+ * onto the stored WorkstationRecord without flattening seeded baseline versions
+ * or re-ingesting pre-reset demo tickets.
  */
 export async function hydrateLiveAtlassianSignals(
   record: WorkstationRecord,
 ): Promise<WorkstationRecord> {
   let nearMisses: NearMissRecord[] = record.nearMisses;
+  let changes: EquipmentChangeRecord[] = record.changes;
+  const resetAtMs = record.resetAt ? Date.parse(record.resetAt) : Number.NaN;
 
   try {
     const jql = `project = "${record.projectKey}" AND labels = "${record.workstationId}" AND created >= -30d ORDER BY created DESC`;
@@ -53,39 +79,58 @@ export async function hydrateLiveAtlassianSignals(
         record.nearMisses.map((item) => item.issueKey).filter(Boolean),
       );
       const knownMocKeys = new Set(record.changes.map((item) => item.issueKey).filter(Boolean));
-      const merged: NearMissRecord[] = [...record.nearMisses];
+      const mergedNearMisses: NearMissRecord[] = [...record.nearMisses];
+      const mergedChanges: EquipmentChangeRecord[] = [...record.changes];
 
       for (const issue of liveIssues) {
         if (!issue.key || knownNearMissKeys.has(issue.key) || knownMocKeys.has(issue.key)) {
           continue;
         }
+
+        const createdIso = issue.fields?.created ?? new Date().toISOString();
+        const createdMs = Date.parse(createdIso);
+        if (Number.isFinite(resetAtMs) && Number.isFinite(createdMs) && createdMs < resetAtMs) {
+          continue;
+        }
+
         const rawLabels = issue.fields?.labels ?? [];
         const lowerLabels = rawLabels.map((l) => l.toLowerCase());
-        if (
-          lowerLabels.includes('preventive-maintenance') ||
-          lowerLabels.includes('moc-change')
-        ) {
+        if (lowerLabels.includes('preventive-maintenance')) {
           continue;
         }
 
         const summary = issue.fields?.summary ?? '';
+
+        if (lowerLabels.includes('moc-change')) {
+          mergedChanges.push({
+            id: issue.key,
+            issueKey: issue.key,
+            code: issue.key,
+            description: summary,
+            completedAt: createdIso,
+            reviewedInSop: false,
+          });
+          continue;
+        }
+
         const hasSeverityFlag =
           lowerLabels.includes('high-energy') ||
           lowerLabels.includes('line-stop') ||
-          /high[- ]pressure|line stop|emergency/i.test(summary);
+          lowerLabels.includes('e-stop');
 
-        merged.push({
+        mergedNearMisses.push({
           id: issue.key,
           issueKey: issue.key,
           mechanism: inferMechanismFromJiraIssue(rawLabels, summary, record.workstationId),
-          reportedAt: issue.fields?.created ?? new Date().toISOString(),
+          reportedAt: createdIso,
           highEnergyOrLineStop: hasSeverityFlag,
           summary,
           source: 'JIRA',
         });
       }
 
-      nearMisses = merged;
+      nearMisses = mergedNearMisses;
+      changes = mergedChanges;
     }
   } catch {
     // Keep existing KVS records if JQL search fails transiently.
@@ -102,23 +147,19 @@ export async function hydrateLiveAtlassianSignals(
     const livePage = await getConfluencePage(record.sop.pageId);
     if (livePage.available) {
       sopBodyHtml = livePage.data.bodyHtml || sopBodyHtml;
-      const liveUpdatedMs = livePage.data.lastUpdatedAt
-        ? Date.parse(livePage.data.lastUpdatedAt)
-        : Number.NaN;
-      const storedReviewedMs = Date.parse(
-        record.sop.lastReviewedAt instanceof Date
-          ? record.sop.lastReviewedAt.toISOString()
-          : record.sop.lastReviewedAt,
-      );
+      const baselineVersion = record.sop.versionNumber;
+      const liveVersion = livePage.data.versionNumber;
+      const hasNewerVersion =
+        typeof liveVersion === 'number' &&
+        typeof baselineVersion === 'number' &&
+        liveVersion > baselineVersion;
 
-      if (
-        Number.isFinite(liveUpdatedMs) &&
-        (!Number.isFinite(storedReviewedMs) || liveUpdatedMs > storedReviewedMs)
-      ) {
+      if (hasNewerVersion && livePage.data.lastUpdatedAt) {
         sop = {
           ...record.sop,
           title: livePage.data.title || record.sop.title,
-          lastReviewedAt: livePage.data.lastUpdatedAt!,
+          lastReviewedAt: livePage.data.lastUpdatedAt,
+          versionNumber: liveVersion,
         };
       } else if (livePage.data.title && livePage.data.title !== record.sop.title) {
         sop = {
@@ -132,6 +173,7 @@ export async function hydrateLiveAtlassianSignals(
   return {
     ...record,
     nearMisses,
+    changes,
     sop,
     sopBodyHtml,
   };

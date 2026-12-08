@@ -75,3 +75,10 @@
    - **Endpoint:** `https://mcp.atlassian.com/forge/f569e99d-8564-424d-bd84-2d99be311944`
 3. Run the three verification prompts in [mcp-client-skill/SKILL.md](../mcp-client-skill/SKILL.md) (`BAY-04-PRESS` audit, `BAY-07-ASSY` false-positive check, and cross-bay comparison) and confirm deterministic score parity and verbatim `humanDecisionNotice` output.
 
+---
+
+## Optional Live Verification — Manual Jira Tickets & Closed-Loop EHS Sign-Off
+
+1. **Manual Jira Near-Miss or MoC Ticket:** Create any Jira issue in the project with label `BAY-02-WELD` and a mechanism label (for example, `fluid_leak`, `hydraulic-leak`, or `moc-change`), optionally adding `high-energy` or `line-stop`. Open the issue to see **SafeLoop Drift Radar** link automatically, and refresh **SafeLoop Safety Command Center** to see the score recompute live.
+2. **Confluence SOP Edit:** Edit a seeded Confluence SOP page (incrementing its version number) and refresh the Command Center to see `SOP Age` reset to `0 days`.
+3. **Closed-Loop Human-Only EHS Sign-Off:** As a Jira Project Administrator, click **Record Sign-Off** on `BAY-04-PRESS`, select `ENG-412`, enter a review note, and confirm — `BAY-04-PRESS` drops live from **100** (`Critical Drift`) to **50** (`Elevated Watch`) while recording your `accountId`, timestamp, and note for ISO 45001 traceability.

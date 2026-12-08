@@ -335,6 +335,7 @@ export async function seedAutoPressDemo(
     }
 
     let sopPageId: string | null = `KVS-SOP-${blueprint.workstationId}`;
+    let sopVersionNumber: number | undefined;
     let bayStorageMode: StorageMode = 'KVS_FALLBACK_NO_CONFLUENCE';
 
     if (confluenceSpaceId) {
@@ -348,6 +349,7 @@ export async function seedAutoPressDemo(
 
       if (sopPage) {
         sopPageId = sopPage.id;
+        sopVersionNumber = sopPage.versionNumber ?? 1;
         bayStorageMode = 'CONFLUENCE';
       } else {
         overallStorageMode = 'KVS_FALLBACK_NO_CONFLUENCE';
@@ -364,10 +366,13 @@ export async function seedAutoPressDemo(
         pageId: sopPageId,
         title: blueprint.sopTitle,
         lastReviewedAt,
+        ...(sopVersionNumber !== undefined ? { versionNumber: sopVersionNumber } : {}),
       },
       sopBodyHtml: blueprint.sopBodyHtml,
       storageMode: bayStorageMode,
+      resetAt: now.toISOString(),
       draftRevisions: [],
+      signOffHistory: [],
     };
 
     await setWorkstationRecord(record);
