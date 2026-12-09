@@ -63,7 +63,7 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
     expect(matchKnownMechanism('Oil-Leak')).toBe('fluid_leak');
     expect(matchKnownMechanism('compressed air leak')).toBe('pneumatic_leak');
     expect(matchKnownMechanism('slip')).toBe('housekeeping');
-    expect(matchKnownMechanism('leak')).toBe('fluid_leak');
+    expect(matchKnownMechanism('leak')).toBeNull();
     expect(matchKnownMechanism('urgent')).toBeNull();
     expect(matchKnownMechanism(undefined)).toBeNull();
     expect(matchKnownMechanismInText('Hydraulic leak near manifold')).toBe('fluid_leak');
@@ -74,6 +74,11 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
     expect(matchKnownMechanismInText('Operator tripped over cable')).toBe('housekeeping');
     expect(matchKnownMechanismInText('Compressed air leak at regulator')).toBe('pneumatic_leak');
     expect(matchKnownMechanismInText('Main panel breaker trip during cycle')).toBe('electrical');
+    expect(matchKnownMechanismInText('Operator received electric shock at cabinet')).toBe('electrical');
+    expect(matchKnownMechanismInText('Operator strained back lifting die')).toBe('ergonomic');
+    expect(matchKnownMechanismInText('Shock absorber worn on press frame')).toBeNull();
+    expect(matchKnownMechanismInText('Strain gauge calibration drift')).toBeNull();
+    expect(matchKnownMechanismInText('Cable strain relief frayed')).toBeNull();
     expect(matchKnownMechanismInText('Unrelated note')).toBeNull();
     expect(matchKnownMechanismInText('')).toBeNull();
     expect(canonicalizeMechanism('   ')).toBe('unspecified');

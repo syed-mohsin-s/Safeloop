@@ -32,7 +32,6 @@ const MECHANISM_ALIASES: Record<string, string> = {
   'oil leak': 'fluid_leak',
   coolant_leak: 'fluid_leak',
   'coolant leak': 'fluid_leak',
-  leak: 'fluid_leak',
   pneumatic_leak: 'pneumatic_leak',
   'pneumatic leak': 'pneumatic_leak',
   'compressed air leak': 'pneumatic_leak',
@@ -65,8 +64,14 @@ const SUMMARY_MECHANISM_PATTERNS: Array<[RegExp, string]> = [
   ],
   [/\b(?:compressed\s+air|pneumatic|air)\s+leak(?:ing|s)?\b/, 'pneumatic_leak'],
   [/\b(?:pinch\s+point|crush|entanglement)\b/, 'pinch_point'],
-  [/\b(?:arc\s+flash|breaker\s+trip(?:ped|ping)?|circuit\s+breaker|electrical|shock)\b/, 'electrical'],
-  [/\b(?:ergonomic|ergonomics|strain)\b/, 'ergonomic'],
+  [
+    /^(?!.*\bshock\s+absorber\b).*\b(?:arc\s+flash|breaker\s+trip(?:ped|ping)?|circuit\s+breaker|electric(?:al)?\s+shock|electrical)\b/,
+    'electrical',
+  ],
+  [
+    /^(?!.*\bstrain\s+gauge\b).*\b(?:ergonomic|ergonomics|(?:back|shoulder|wrist|muscle|repetitive)\s+strain|strained\s+(?:back|shoulder|wrist))\b/,
+    'ergonomic',
+  ],
   [/\b(?:lighting|light\s+out|flickering)\b/, 'lighting'],
   [
     /\b(?:housekeeping|slip\s+hazard|trip\s+hazard|tripped\s+over|cable\s+trip|pallet\s+wrap|spatter)\b/,

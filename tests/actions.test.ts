@@ -232,6 +232,73 @@ describe('Forge Rovo & MCP Actions', () => {
       expect(bay02.score).toBe(45);
     }
 
+    // Generic 'leak' label on a compressed-air ticket + hydraulic leak must NOT cluster as fluid_leak,
+    // and routine 'Shock absorber' / 'Strain gauge' maintenance tickets must stay unclassified.
+    liveJqlIssues = [
+      {
+        id: '9012',
+        key: 'EHS-112',
+        fields: {
+          summary: 'Compressed air leak at weld regulator',
+          labels: ['BAY-02-WELD', 'leak'],
+          created: AFTER_SEED,
+        },
+      },
+      {
+        id: '9013',
+        key: 'EHS-113',
+        fields: {
+          summary: 'Hydraulic leak under coolant pump',
+          labels: ['BAY-02-WELD', 'hydraulic_leak'],
+          created: AFTER_SEED,
+        },
+      },
+      {
+        id: '9014',
+        key: 'EHS-114',
+        fields: {
+          summary: 'Shock absorber cushion inspection',
+          labels: ['BAY-02-WELD'],
+          created: AFTER_SEED,
+        },
+      },
+      {
+        id: '9015',
+        key: 'EHS-115',
+        fields: {
+          summary: 'Shock absorber mounting bolt retorqued',
+          labels: ['BAY-02-WELD'],
+          created: AFTER_SEED,
+        },
+      },
+      {
+        id: '9016',
+        key: 'EHS-116',
+        fields: {
+          summary: 'Strain gauge calibration check',
+          labels: ['BAY-02-WELD'],
+          created: AFTER_SEED,
+        },
+      },
+      {
+        id: '9017',
+        key: 'EHS-117',
+        fields: {
+          summary: 'Strain gauge zeroing complete',
+          labels: ['BAY-02-WELD'],
+          created: AFTER_SEED,
+        },
+      },
+    ];
+    const bay02EdgeCases = await evaluateWorkstationDriftAction({ workstationId: 'BAY-02-WELD' });
+    expect('error' in bay02EdgeCases).toBe(false);
+    if (!('error' in bay02EdgeCases)) {
+      expect(bay02EdgeCases.driftConfirmed).toBe(false);
+      expect(bay02EdgeCases.dominantMechanism).toBeNull();
+      expect(bay02EdgeCases.unclassifiedTicketCount).toBe(4);
+      expect(bay02EdgeCases.isoClausesTriggered).toEqual([]);
+    }
+
     // Two unclassifiable tickets sharing only an 'urgent' label must NOT cluster or confirm drift.
     liveJqlIssues = [
       {
