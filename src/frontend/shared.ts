@@ -68,6 +68,14 @@ export function buildWhyThisScore(evaluation: DriftEvaluationResult): string {
     : 'Why this score: Baseline monitoring only — no active drift triggers.';
 }
 
+export function buildUnclassifiedHint(evaluation: DriftEvaluationResult): string | null {
+  if (evaluation.unclassifiedTicketCount <= 0) {
+    return null;
+  }
+  const noun = evaluation.unclassifiedTicketCount === 1 ? 'ticket' : 'tickets';
+  return `${evaluation.unclassifiedTicketCount} ${noun} unclassified — add a mechanism label (e.g., fluid_leak, pinch_point, housekeeping) so SafeLoop can cluster them.`;
+}
+
 export function formatIsoDate(value: string | null | undefined): string {
   if (!value) {
     return 'Unknown';

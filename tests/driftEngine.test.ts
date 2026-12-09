@@ -62,9 +62,16 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
     expect(matchKnownMechanism('hydraulic leak')).toBe('fluid_leak');
     expect(matchKnownMechanism('Oil-Leak')).toBe('fluid_leak');
     expect(matchKnownMechanism('compressed air leak')).toBe('pneumatic_leak');
+    expect(matchKnownMechanism('slip')).toBe('housekeeping');
+    expect(matchKnownMechanism('leak')).toBe('fluid_leak');
     expect(matchKnownMechanism('urgent')).toBeNull();
     expect(matchKnownMechanism(undefined)).toBeNull();
     expect(matchKnownMechanismInText('Hydraulic leak near manifold')).toBe('fluid_leak');
+    expect(matchKnownMechanismInText('Operator slipped on oil')).toBe('fluid_leak');
+    expect(matchKnownMechanismInText('Hydraulic hose burst, oil spraying')).toBe('fluid_leak');
+    expect(matchKnownMechanismInText('Oil dripping from cylinder')).toBe('fluid_leak');
+    expect(matchKnownMechanismInText('Coolant puddle')).toBe('fluid_leak');
+    expect(matchKnownMechanismInText('Operator tripped over cable')).toBe('housekeeping');
     expect(matchKnownMechanismInText('Compressed air leak at regulator')).toBe('pneumatic_leak');
     expect(matchKnownMechanismInText('Main panel breaker trip during cycle')).toBe('electrical');
     expect(matchKnownMechanismInText('Unrelated note')).toBeNull();
@@ -119,6 +126,7 @@ describe('evaluateWorkstationDrift (deterministic 4-factor engine)', () => {
     expect(unclassified.driftConfirmed).toBe(false);
     expect(unclassified.dominantMechanism).toBeNull();
     expect(unclassified.dominantClusterCount).toBe(0);
+    expect(unclassified.unclassifiedTicketCount).toBe(2);
     expect(unclassified.breakdown.mechanismClusterPts).toBe(10);
     expect(unclassified.isoClausesTriggered).toEqual([]);
   });

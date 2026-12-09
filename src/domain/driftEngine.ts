@@ -32,6 +32,7 @@ const MECHANISM_ALIASES: Record<string, string> = {
   'oil leak': 'fluid_leak',
   coolant_leak: 'fluid_leak',
   'coolant leak': 'fluid_leak',
+  leak: 'fluid_leak',
   pneumatic_leak: 'pneumatic_leak',
   'pneumatic leak': 'pneumatic_leak',
   'compressed air leak': 'pneumatic_leak',
@@ -51,19 +52,26 @@ const MECHANISM_ALIASES: Record<string, string> = {
   lighting: 'lighting',
   visibility: 'lighting',
   housekeeping: 'housekeeping',
+  slip: 'housekeeping',
   'slip hazard': 'housekeeping',
   'trip hazard': 'housekeeping',
   'slip trip': 'housekeeping',
 };
 
 const SUMMARY_MECHANISM_PATTERNS: Array<[RegExp, string]> = [
-  [/\b(?:hydraulic|oil|coolant|fluid)\s+(?:leak|weeping|spray|pooling)\b/, 'fluid_leak'],
-  [/\b(?:compressed\s+air|pneumatic|air)\s+leak\b/, 'pneumatic_leak'],
+  [
+    /\b(?:(?:hydraulic|oil|coolant|fluid)\s+(?:leak(?:ing|s)?|weep(?:ing)?|spray(?:ing)?|drip(?:ping|s)?|pool(?:ing)?|puddle|spill|hose\s+burst)|(?:slipped|slip)\s+on\s+(?:hydraulic|oil|coolant|fluid)|(?:drip(?:ping)?|spray(?:ing)?|puddle|spill)\s+(?:of\s+)?(?:hydraulic|oil|coolant|fluid))\b/,
+    'fluid_leak',
+  ],
+  [/\b(?:compressed\s+air|pneumatic|air)\s+leak(?:ing|s)?\b/, 'pneumatic_leak'],
   [/\b(?:pinch\s+point|crush|entanglement)\b/, 'pinch_point'],
-  [/\b(?:arc\s+flash|breaker\s+trip|circuit\s+breaker|electrical|shock)\b/, 'electrical'],
+  [/\b(?:arc\s+flash|breaker\s+trip(?:ped|ping)?|circuit\s+breaker|electrical|shock)\b/, 'electrical'],
   [/\b(?:ergonomic|ergonomics|strain)\b/, 'ergonomic'],
   [/\b(?:lighting|light\s+out|flickering)\b/, 'lighting'],
-  [/\b(?:housekeeping|slip\s+hazard|trip\s+hazard|cable\s+trip|pallet\s+wrap|spatter)\b/, 'housekeeping'],
+  [
+    /\b(?:housekeeping|slip\s+hazard|trip\s+hazard|tripped\s+over|cable\s+trip|pallet\s+wrap|spatter)\b/,
+    'housekeeping',
+  ],
 ];
 
 function cleanMechanismInput(raw: string | undefined): string {
@@ -169,11 +177,14 @@ export function evaluateWorkstationDrift(input: DriftEvaluationInput): DriftEval
   );
 
   const mechanismCounts = new Map<string, number>();
+  let unclassifiedTicketCount = 0;
   let hasHighEnergyOrLineStop = false;
 
   for (const ticket of recentTickets) {
     const normalized = canonicalizeMechanism(ticket.mechanism);
-    if (!NON_CLUSTERABLE_MECHANISMS.has(normalized)) {
+    if (NON_CLUSTERABLE_MECHANISMS.has(normalized)) {
+      unclassifiedTicketCount += 1;
+    } else {
       mechanismCounts.set(normalized, (mechanismCounts.get(normalized) ?? 0) + 1);
     }
     if (ticket.highEnergyOrLineStop) {
@@ -235,6 +246,7 @@ export function evaluateWorkstationDrift(input: DriftEvaluationInput): DriftEval
     dominantMechanism,
     dominantClusterCount,
     recentTicketCount: recentTickets.length,
+    unclassifiedTicketCount,
     unreviewedChangesCount: unreviewedChanges.length,
     sopAgeDays,
     breakdown: {

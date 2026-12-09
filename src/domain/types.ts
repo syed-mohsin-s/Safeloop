@@ -51,6 +51,7 @@ export interface DriftEvaluationResult {
   dominantMechanism: string | null;
   dominantClusterCount: number;
   recentTicketCount: number;
+  unclassifiedTicketCount: number;
   unreviewedChangesCount: number;
   sopAgeDays: number;
   breakdown: DriftScoreBreakdown;

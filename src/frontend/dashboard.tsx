@@ -35,6 +35,7 @@ import type {
   SubmitExternalCmmsNearMissResponse,
 } from '../resolvers/dashboard';
 import {
+  buildUnclassifiedHint,
   buildWhyThisScore,
   cardBoxStyle,
   FALLBACK_HUMAN_DECISION_NOTICE,
@@ -81,6 +82,7 @@ function buildScorecardRows(
 ): NonNullable<DynamicTableProps['rows']> {
   return bays.map((bay) => {
     const { evaluation, unreviewedMocLabels } = bay;
+    const unclassifiedHint = buildUnclassifiedHint(evaluation);
     const clausesText =
       evaluation.isoClausesTriggered.length > 0
         ? evaluation.isoClausesTriggered.join(', ')
@@ -107,9 +109,16 @@ function buildScorecardRows(
         {
           key: `${bay.workstationId}-why`,
           content: (
-            <Text size="small">
-              {buildWhyThisScore(evaluation).replace(/^Why this score:\s*/, '')}
-            </Text>
+            <Stack space="space.025">
+              <Text size="small">
+                {buildWhyThisScore(evaluation).replace(/^Why this score:\s*/, '')}
+              </Text>
+              {unclassifiedHint ? (
+                <Text size="small" color="color.text.warning">
+                  {unclassifiedHint}
+                </Text>
+              ) : null}
+            </Stack>
           ),
         },
         {
@@ -300,6 +309,10 @@ const SafetyCommandCenter = () => {
     const trimmedNote = signOffNote.trim();
     if (!trimmedNote) {
       setSignOffFormError('Please enter an EHS review note before recording sign-off.');
+      return;
+    }
+    if (signOffModalBay.unreviewedChanges.length > 0 && selectedChangeIds.length === 0) {
+      setSignOffFormError('Please select at least one pending equipment change to cover.');
       return;
     }
 

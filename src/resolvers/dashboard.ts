@@ -308,6 +308,7 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
   }
 
   const hydratedBeforeSignOff = await hydrateLiveAtlassianSignals(storedRecord);
+  const pendingBeforeSignOff = extractUnreviewedChanges(hydratedBeforeSignOff);
   const signedOffAt = new Date().toISOString();
 
   const selectedSet = requestedChangeIds ? new Set(requestedChangeIds) : null;
@@ -325,6 +326,12 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
     }
     return change;
   });
+
+  if (pendingBeforeSignOff.length > 0 && reviewedChangeIds.length === 0) {
+    throw new Error(
+      'Select at least one pending equipment change to cover before recording EHS sign-off.',
+    );
+  }
 
   const remainingUnreviewedCount = extractUnreviewedChanges({
     ...hydratedBeforeSignOff,

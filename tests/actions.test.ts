@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const kvsStore = new Map<string, unknown>();
 
@@ -80,6 +80,8 @@ describe('Forge Rovo & MCP Actions', () => {
   let linkedPairs: Array<{ inward: string; outward: string }>;
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(FIXED_NOW);
     kvsStore.clear();
     jiraIssueSeq = 0;
     confluencePageSeq = 0;
@@ -186,6 +188,10 @@ describe('Forge Rovo & MCP Actions', () => {
     await seedAutoPressDemo('EHS', { now: FIXED_NOW });
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('preserves baseline Confluence scores until page version increments and ingests live Jira tickets and MoCs without false clusters', async () => {
     // Newly seeded Confluence page (version 1, createdAt=now) must preserve backdated demo baseline.
     const bay04 = await evaluateWorkstationDriftAction({ workstationId: 'BAY-04-PRESS' });
@@ -256,6 +262,7 @@ describe('Forge Rovo & MCP Actions', () => {
     }
 
     // When Confluence page is actually edited to version 2, SOP age drops to 0.
+    vi.setSystemTime(new Date(AFTER_SEED));
     confluencePageVersion = 2;
     confluencePageUpdatedAt = AFTER_SEED;
     const bay04AfterEdit = await evaluateWorkstationDriftAction({ workstationId: 'BAY-04-PRESS' });

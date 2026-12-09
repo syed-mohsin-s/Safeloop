@@ -24,6 +24,7 @@ import type {
 } from '../resolvers/panel';
 import type { StorageMode } from '../services/storage';
 import {
+  buildUnclassifiedHint,
   buildWhyThisScore,
   cardBoxStyle,
   FALLBACK_HUMAN_DECISION_NOTICE,
@@ -64,6 +65,7 @@ const WorkstationDriftDetails = ({
   onOpenRovo,
 }: WorkstationViewProps) => {
   const isFallbackStorage = storageMode === 'KVS_FALLBACK_NO_CONFLUENCE';
+  const unclassifiedHint = buildUnclassifiedHint(evaluation);
 
   return (
     <Stack space="space.150">
@@ -118,6 +120,11 @@ const WorkstationDriftDetails = ({
               evaluation.dominantMechanism ? evaluation.dominantMechanism.replace(/_/g, ' ') : 'none'
             } (${evaluation.dominantClusterCount}x)`}
           </Text>
+          {unclassifiedHint ? (
+            <Text size="small" color="color.text.warning">
+              {unclassifiedHint}
+            </Text>
+          ) : null}
           <Text>
             {`Unreviewed Equipment Changes: ${evaluation.breakdown.unreviewedChangePts} / 35 pts (${evaluation.unreviewedChangesCount} pending)`}
           </Text>

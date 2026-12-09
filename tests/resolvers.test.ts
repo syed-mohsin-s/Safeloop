@@ -289,6 +289,14 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
       created: new Date(FIXED_NOW.getTime() + 10_000).toISOString(),
     });
 
+    await expect(
+      invokeDashboard('recordEhsSignOff', {
+        workstationId: 'BAY-04-PRESS',
+        note: 'Nothing selected',
+        changeIds: [],
+      }),
+    ).rejects.toThrow('Select at least one pending equipment change');
+
     const partial = await invokeDashboard<RecordEhsSignOffResponse>('recordEhsSignOff', {
       workstationId: 'BAY-04-PRESS',
       note: 'Covered ENG-412 manifold seals only; EHS-50 valve still pending review',
