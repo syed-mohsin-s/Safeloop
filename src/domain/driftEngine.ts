@@ -18,7 +18,7 @@ export const ISO_45001_CATALOG: Record<Iso45001Clause, string> = {
   '8.1.2': 'Eliminating hazards and reducing OH&S risks (Hierarchy of Controls)',
 };
 
-const NON_CLUSTERABLE_MECHANISMS = new Set(['unspecified', 'other']);
+export const NON_CLUSTERABLE_MECHANISMS = new Set(['unspecified', 'other']);
 
 const MECHANISM_ALIASES: Record<string, string> = {
   fluid_leak: 'fluid_leak',

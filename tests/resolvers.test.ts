@@ -255,6 +255,9 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
     expect(scorecard.get('BAY-07-ASSY')?.evaluation.score).toBe(30);
     expect(scorecard.get('BAY-02-WELD')?.evaluation.score).toBe(5);
     expect(scorecard.get('BAY-04-PRESS')?.unreviewedMocLabels).toEqual(['EHS-4 (ENG-412)']);
+    expect(scorecard.get('BAY-04-PRESS')?.outOfSyncDays).toBe(21);
+    expect(scorecard.get('BAY-07-ASSY')?.outOfSyncDays).toBeNull();
+    expect(seeded.plantWideRecurrence).toEqual([]);
 
     // Sign-off requires ADMINISTER_PROJECTS, verified accountId, and a non-empty review note.
     allowAdminPermission = false;
@@ -322,19 +325,35 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
     expect(completed.evaluation.score).toBe(50);
     expect(completed.signOffEntry.signedOffByAccountId).toBe('acc-ehs-lead-1');
     expect(completed.signOffEntry.reviewedChangeIds).toEqual(['EHS-50']);
+    const bay04AfterSignOff = completed.commandCenterData.bays.find(
+      (b) => b.workstationId === 'BAY-04-PRESS',
+    );
+    expect(bay04AfterSignOff?.outOfSyncDays).toBeNull();
 
-    // Import a CMMS near-miss into BAY-02-WELD (5 -> 35), advance clock, then Reset -> back to 5.
+    // Import a fluid_leak CMMS near-miss into BAY-02-WELD -> triggers plant-wide recurrence across BAY-04-PRESS (3) and BAY-02-WELD (1).
     vi.setSystemTime(new Date(FIXED_NOW.getTime() + 60_000));
     const ingested = await invokeDashboard<SubmitExternalCmmsNearMissResponse>(
       'submitExternalCmmsNearMiss',
       {
         workstationId: 'BAY-02-WELD',
-        mechanism: 'housekeeping',
+        mechanism: 'fluid_leak',
         highEnergyOrLineStop: true,
-        summary: 'Weld slag cable trip triggered emergency cell stop',
+        summary: 'Hydraulic coolant hose weep forced weld cell emergency stop',
       },
     );
-    expect(ingested.evaluation.score).toBe(35);
+    expect(ingested.evaluation.score).toBe(20);
+    expect(ingested.commandCenterData.plantWideRecurrence).toEqual([
+      {
+        mechanism: 'fluid_leak',
+        totalTickets: 4,
+        maxBayCount: 3,
+        bayCount: 2,
+        bays: [
+          { workstationId: 'BAY-04-PRESS', count: 3 },
+          { workstationId: 'BAY-02-WELD', count: 1 },
+        ],
+      },
+    ]);
 
     vi.setSystemTime(new Date(FIXED_NOW.getTime() + 120_000));
     const reset = await invokeDashboard<SeedDemoPlantResponse>('seedDemoPlant', {
@@ -342,6 +361,7 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
     });
     const bay02AfterReset = reset.bays.find((b) => b.workstationId === 'BAY-02-WELD');
     expect(bay02AfterReset?.evaluation.score).toBe(5);
+    expect(reset.plantWideRecurrence).toEqual([]);
   });
 
   it('resolves linked issues, manually labeled issues, and unlinked fallback cleanly in panel', async () => {

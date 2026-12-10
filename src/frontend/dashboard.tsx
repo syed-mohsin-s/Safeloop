@@ -39,6 +39,7 @@ import {
   buildWhyThisScore,
   cardBoxStyle,
   FALLBACK_HUMAN_DECISION_NOTICE,
+  formatMechanismLabel,
   formatStorageModeLabel,
   formatTierLabel,
   getTierLozengeAppearance,
@@ -125,7 +126,14 @@ function buildScorecardRows(
           key: `${bay.workstationId}-moc`,
           content:
             unreviewedMocLabels.length > 0 ? (
-              <Lozenge appearance="removed">{unreviewedMocLabels.join(', ')}</Lozenge>
+              <Stack space="space.025">
+                <Lozenge appearance="removed">{unreviewedMocLabels.join(', ')}</Lozenge>
+                {bay.outOfSyncDays !== null ? (
+                  <Text size="small" color="color.text.subtle">
+                    {`Out of sync for ${bay.outOfSyncDays} ${bay.outOfSyncDays === 1 ? 'day' : 'days'}`}
+                  </Text>
+                ) : null}
+              </Stack>
             ) : (
               <Text color="color.text.subtle">None</Text>
             ),
@@ -491,6 +499,30 @@ const SafetyCommandCenter = () => {
           </Text>
         </SectionMessage>
       )}
+
+      {data && data.plantWideRecurrence.length > 0 ? (
+        <SectionMessage
+          appearance="warning"
+          title="Advisory: Plant-Wide Hazard Recurrence Across Multiple Bays"
+        >
+          <Stack space="space.075">
+            {data.plantWideRecurrence.map((alert) => {
+              const bayList = alert.bays
+                .map((entry) => `${entry.workstationId} (${entry.count})`)
+                .join(' and ');
+              return (
+                <Text key={alert.mechanism}>
+                  {`${formatMechanismLabel(alert.mechanism)} appears in ${bayList} (${alert.totalTickets} tickets in 30 days). Review for a shared plant-wide cause (hose spec, supplier lot, PM interval) alongside bay SOP updates.`}
+                </Text>
+              );
+            })}
+            <Text size="small" color="color.text.subtle">
+              Advisory cross-bay signal only — workstation drift scores are unchanged; qualified EHS
+              review is required before authorizing engineering or SOP changes.
+            </Text>
+          </Stack>
+        </SectionMessage>
+      ) : null}
 
       <Box xcss={cardBoxStyle}>
         <Stack space="space.100">

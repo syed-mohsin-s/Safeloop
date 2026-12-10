@@ -40,13 +40,14 @@
 1. In **SafeLoop Safety Command Center**, click **"Import External CMMS Near-Miss"** to open the native UI Kit modal.
 2. Fill in the form:
    - **Workstation ID:** `BAY-02-WELD`
-   - **Hazard Mechanism:** `fluid_leak` or `pinch_point`
+   - **Hazard Mechanism:** `fluid_leak` (default — also triggers the advisory **Plant-Wide Hazard Recurrence** banner across `BAY-04-PRESS` and `BAY-02-WELD`)
    - **High-Energy / Line-Stop:** Leave off (or toggle on to observe the `+10` severity escalation points and Clause `8.1.2` trigger)
    - **Summary:** Enter a brief shop-floor observation (for example, `Coolant seal drip near weld fixture clamp`)
 3. Submit the form and verify:
    - A real Jira issue (`[BAY-02-WELD] CMMS Near-Miss: ...`) is created in the project with labels `safeloop`, `external-cmms`, and `BAY-02-WELD`.
    - The `StackBarChart` updates immediately with the new mechanism segment on `BAY-02-WELD`.
-   - `BAY-02-WELD`'s deterministic score recomputes live (`5` -> **`10`** with toggle off, or **`20`** with High-Energy / Line-Stop enabled; submitting a second matching `fluid_leak` or `pinch_point` event creates a 2-ticket mechanism cluster and transitions `BAY-02-WELD` to **`25`+** / `ELEVATED_WATCH` with `driftConfirmed: true` and Clauses `10.2`, `8.1.2`).
+   - `BAY-02-WELD`'s deterministic score recomputes live (`5` -> **`10`** with toggle off, or **`20`** with High-Energy / Line-Stop enabled; submitting a second matching `fluid_leak` event creates a 2-ticket mechanism cluster and transitions `BAY-02-WELD` to **`25`+** / `ELEVATED_WATCH` with `driftConfirmed: true` and Clauses `10.2`, `8.1.2`).
+   - An advisory **Plant-Wide Hazard Recurrence** banner appears above the scorecard noting `Fluid / hydraulic leak` across `BAY-04-PRESS (3)` and `BAY-02-WELD (1)` without altering individual bay scores.
 
 ---
 

@@ -6,6 +6,10 @@ import {
   MS_PER_DAY,
   WINDOW_DAYS,
 } from '../domain/driftEngine';
+import {
+  detectPlantWideRecurrence,
+  type PlantWideRecurrenceAlert,
+} from '../domain/plantRecurrence';
 import type { DriftEvaluationResult } from '../domain/types';
 import { userCanAccessProject, userHasProjectPermission } from '../services/atlassianClient';
 import {
@@ -42,6 +46,7 @@ export interface CommandCenterBaySummary {
   evaluation: DriftEvaluationResult;
   unreviewedChanges: UnreviewedChangeSummary[];
   unreviewedMocLabels: string[];
+  outOfSyncDays: number | null;
   lastSignOff: EhsSignOffAuditEntry | null;
 }
 
@@ -51,6 +56,7 @@ export interface CommandCenterData {
   seededAt: string | null;
   bays: CommandCenterBaySummary[];
   chartData: NearMissChartPoint[];
+  plantWideRecurrence: PlantWideRecurrenceAlert[];
   storageMode: StorageMode;
   humanDecisionNotice: string;
 }
@@ -80,6 +86,23 @@ export interface RecordEhsSignOffResponse {
 interface DashboardExtensionContext {
   project?: { key?: string };
   projectKey?: string;
+}
+
+function computeOutOfSyncDays(
+  unreviewedChanges: UnreviewedChangeSummary[],
+  nowMs: number,
+): number | null {
+  let earliestMs = Infinity;
+  for (const change of unreviewedChanges) {
+    const ms = Date.parse(change.completedAt);
+    if (Number.isFinite(ms) && ms < earliestMs) {
+      earliestMs = ms;
+    }
+  }
+  if (!Number.isFinite(earliestMs)) {
+    return null;
+  }
+  return Math.max(0, Math.floor((nowMs - earliestMs) / MS_PER_DAY));
 }
 
 function aggregateBayChartData(record: WorkstationRecord, cutoffMs: number): NearMissChartPoint[] {
@@ -142,6 +165,7 @@ async function buildCommandCenterData(
       seededAt: null,
       bays: [],
       chartData: [],
+      plantWideRecurrence: [],
       storageMode: 'KVS_FALLBACK_NO_CONFLUENCE',
       humanDecisionNotice: HUMAN_DECISION_NOTICE,
     };
@@ -176,6 +200,7 @@ async function buildCommandCenterData(
       evaluation,
       unreviewedChanges,
       unreviewedMocLabels,
+      outOfSyncDays: computeOutOfSyncDays(unreviewedChanges, now.getTime()),
       lastSignOff: history.length > 0 ? history[history.length - 1]! : null,
     });
 
@@ -188,6 +213,7 @@ async function buildCommandCenterData(
     seededAt: plantState.seededAt,
     bays,
     chartData,
+    plantWideRecurrence: detectPlantWideRecurrence(chartData),
     storageMode: plantState.storageMode,
     humanDecisionNotice: HUMAN_DECISION_NOTICE,
   };

@@ -42,6 +42,25 @@ export function formatTierLabel(tier: DriftTier): string {
   }
 }
 
+const MECHANISM_DISPLAY_LABELS: Record<string, string> = {
+  fluid_leak: 'Fluid / hydraulic leak',
+  pneumatic_leak: 'Pneumatic / compressed air leak',
+  pinch_point: 'Pinch point / crush',
+  electrical: 'Electrical hazard',
+  ergonomic: 'Ergonomic strain',
+  lighting: 'Lighting / visibility',
+  housekeeping: 'Housekeeping / slip-trip',
+};
+
+export function formatMechanismLabel(mechanism: string): string {
+  const known = MECHANISM_DISPLAY_LABELS[mechanism];
+  if (known) {
+    return known;
+  }
+  const readable = mechanism.replace(/_/g, ' ').trim();
+  return readable ? readable.charAt(0).toUpperCase() + readable.slice(1) : 'Unspecified hazard';
+}
+
 export function formatStorageModeLabel(mode: StorageMode): string {
   return mode === 'CONFLUENCE' ? 'Confluence Connected' : 'Jira-Only Mode';
 }
