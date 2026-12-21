@@ -24,7 +24,8 @@ export interface UnreviewedChangeDetail {
   issueKey: string | null;
   code: string;
   description: string;
-  completedAt: string;
+  completedAt: string | null;
+  reportedAt?: string;
 }
 
 export interface EvaluateDriftActionSuccess extends DriftEvaluationResult {
@@ -88,6 +89,7 @@ export async function evaluateWorkstationDriftAction(
       code: change.code,
       description: change.description,
       completedAt: change.completedAt,
+      ...(change.reportedAt && { reportedAt: change.reportedAt }),
     })),
   };
 }

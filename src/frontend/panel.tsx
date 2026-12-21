@@ -152,7 +152,9 @@ const WorkstationDriftDetails = ({
               <Text key={change.id}>
                 {`• ${change.issueKey ? `${change.issueKey} (${change.code})` : change.code}: ${
                   change.description
-                } — Completed ${formatIsoDate(change.completedAt)}`}
+                } — ${change.completedAt
+                  ? `Completed ${formatIsoDate(change.completedAt)}`
+                  : `Reported ${formatIsoDate(change.reportedAt)} (unresolved in Jira)`}`}
               </Text>
             ))
           )}

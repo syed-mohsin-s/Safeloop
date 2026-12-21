@@ -37,7 +37,7 @@ Every workstation drift evaluation is computed deterministically by `evaluateWor
 | Factor | Field | Max Pts | Deterministic Rule |
 | --- | --- | --- | --- |
 | **Mechanism Cluster** | `mechanismClusterPts` | **40** | `40` pts for `>= 3` matching-mechanism tickets in 30 days; `25` for `2` matching; `20` / `10` / `5` for heterogeneous counts (`3+` / `2` / `1`); `0` for none |
-| **Unreviewed MoC** | `unreviewedChangePts` | **35** | `35` pts if any MoC engineering change was completed after `sop.lastReviewedAt` with `reviewedInSop: false` |
+| **Unreviewed MoC** | `unreviewedChangePts` | **35** | `35` pts for any unreviewed change after `sop.lastReviewedAt`. Use the resolution date when available and the report date for open Jira tickets. |
 | **SOP Staleness** | `sopStalenessPts` | **15** | `15` pts (`> 365` days since review), `10` pts (`181–365` days), `5` pts (`91–180` days), `0` pts (`0–90` days) |
 | **Severity Escalation** | `severityEscalationPts` | **10** | `10` pts if any 30-day near-miss involves high-energy release or emergency line stop |
 
@@ -66,7 +66,8 @@ Zero Custom UI iframes and zero `graph:connector` dependencies—built entirely 
 
 ### 5. Live Jira Ingestion, Confluence Version Tracking & Closed-Loop Sign-Off
 - **Live Jira Near-Miss & MoC Ingestion:** Any Jira issue created in the project with a bay label (e.g., `BAY-04-PRESS`) is ingested live via JQL (`source: 'JIRA'`). Add a mechanism label (`fluid_leak`, `pneumatic_leak`, `pinch_point`, `electrical`, `ergonomic`, `lighting`, `housekeeping`), optional severity labels (`high-energy`, `line-stop`, `e-stop`), or `moc-change` for post-SOP equipment modifications.
-- **Confluence Version Tracking & Strict 403 Handling:** When Confluence is connected, SafeLoop tracks the seeded page `version.number` and treats an SOP as newly reviewed only when the live Confluence version increments above the baseline. If Confluence returns `401`/`403`, SafeLoop withholds cached content and returns an access-denied error; when Confluence is uninstalled or returns `404`, it falls back cleanly to Jira-only Forge storage.
+- **Jira history** — SafeLoop follows every page of both searches. Near-misses use a 30-day window. Equipment changes use the last formal SOP review as their baseline, even for older tickets. A Jira resolution after sign-off triggers a fresh review. Open issues have a `reportedAt` date and `completedAt: null`. An incomplete search blocks evaluation and sign-off until the search succeeds.
+- **Confluence edits and formal review** — Edits refresh the title, content, version and `lastModifiedAt`. Only a full EHS sign-off advances `lastReviewedAt`. Partial sign-off covers only the selected changes. The SOP lookup withholds cached content on a Confluence `401` or `403` and uses Forge storage on `404`.
 - **Human-Only EHS Sign-Off:** Jira Project Administrators (`ADMINISTER_PROJECTS`) can close the loop in the Command Center via **Record Sign-Off**, selecting covered MoC items and entering a mandatory review note stored with their `accountId` and timestamp.
 
 ---

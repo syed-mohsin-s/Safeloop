@@ -192,7 +192,7 @@ describe('Forge Rovo & MCP Actions', () => {
     vi.useRealTimers();
   });
 
-  it('preserves baseline Confluence scores until page version increments and ingests live Jira tickets and MoCs without false clusters', async () => {
+  it('ingests live Jira tickets and MoCs without false clusters', async () => {
     // Newly seeded Confluence page (version 1, createdAt=now) must preserve backdated demo baseline.
     const bay04 = await evaluateWorkstationDriftAction({ workstationId: 'BAY-04-PRESS' });
     expect('error' in bay04).toBe(false);
@@ -328,23 +328,32 @@ describe('Forge Rovo & MCP Actions', () => {
       expect(bay02Noise.isoClausesTriggered).toEqual([]);
     }
 
-    // When Confluence page is actually edited to version 2, SOP age drops to 0.
-    vi.setSystemTime(new Date(AFTER_SEED));
-    confluencePageVersion = 2;
-    confluencePageUpdatedAt = AFTER_SEED;
-    const bay04AfterEdit = await evaluateWorkstationDriftAction({ workstationId: 'BAY-04-PRESS' });
-    expect('error' in bay04AfterEdit).toBe(false);
-    if (!('error' in bay04AfterEdit)) {
-      expect(bay04AfterEdit.sopAgeDays).toBe(0);
-      expect(bay04AfterEdit.breakdown.sopStalenessPts).toBe(0);
-    }
-
     jiraPermissionAllowed = false;
     const denied = await evaluateWorkstationDriftAction({ workstationId: 'BAY-04-PRESS' });
     expect('error' in denied).toBe(true);
     if ('error' in denied) {
       expect(denied.error).toBe('FORBIDDEN');
     }
+  });
+
+  it('shows the latest SOP edit without accepting it as an EHS review', async () => {
+    const bay = { workstationId: 'BAY-04-PRESS' };
+    vi.setSystemTime(new Date(AFTER_SEED));
+    confluencePageVersion = 2;
+    confluencePageUpdatedAt = AFTER_SEED;
+
+    expect(await fetchActiveSopAction(bay)).toMatchObject({
+      lastReviewedAt: new Date(FIXED_NOW.getTime() - 425 * 86_400_000).toISOString(),
+      lastModifiedAt: AFTER_SEED,
+      title: 'Live Confluence SOP-B04',
+      content: expect.stringContaining('Live Confluence SOP storage HTML'),
+    });
+    expect(await evaluateWorkstationDriftAction(bay)).toMatchObject({
+      score: 100,
+      sopAgeDays: 425,
+      unreviewedChanges: [{ code: 'ENG-412' }],
+      breakdown: { sopStalenessPts: 15, unreviewedChangePts: 35 },
+    });
   });
 
   it('fetches live Confluence SOP with full URL, returns CONFLUENCE_FORBIDDEN on 403, and falls back on 404', async () => {

@@ -389,6 +389,32 @@ describe('seedAutoPressDemo and importExternalCmmsNearMiss', () => {
     ).rejects.toThrow('BAY-04-PRESS, BAY-07-ASSY, BAY-02-WELD');
   });
 
+  it('follows opaque page tokens, including empty pages, and counts each issue once', async () => {
+    const first = { id: '1', key: 'EHS-1' };
+    const second = { id: '2', key: 'EHS-2' };
+    mockRequestJira
+      .mockResolvedValueOnce(jsonResponse({ issues: [first], nextPageToken: 'page=2&' }))
+      .mockResolvedValueOnce(jsonResponse({ issues: [], nextPageToken: 'page=3&' }))
+      .mockResolvedValueOnce(jsonResponse({ issues: [first, second], isLast: true }));
+
+    const jql = 'project = EHS AND created >= -30d';
+    expect(await searchJiraIssuesByJql(jql, 2)).toEqual([first, second]);
+    const requests = mockRequestJira.mock.calls.map(([, init]) => JSON.parse(init.body));
+    expect(requests.map((request) => request.nextPageToken)).toEqual([undefined, 'page=2&', 'page=3&']);
+    for (const request of requests) {
+      expect(request).toMatchObject({ jql, maxResults: 2 });
+    }
+  });
+
+  it('rejects missing or repeated pagination tokens instead of returning partial results', async () => {
+    mockRequestJira.mockResolvedValueOnce(jsonResponse({ issues: [], isLast: false }));
+    await expect(searchJiraIssuesByJql('project = EHS')).rejects.toThrow('Incomplete Jira search');
+
+    const repeated = jsonResponse({ issues: [], nextPageToken: 'repeat' });
+    mockRequestJira.mockResolvedValueOnce(repeated).mockResolvedValueOnce(repeated);
+    await expect(searchJiraIssuesByJql('project = EHS')).rejects.toThrow('Incomplete Jira search');
+  });
+
   it('selects Incident -> Task -> first non-subtask dynamically and queries /rest/api/3/search/jql', async () => {
     expect(
       selectPreferredIssueType([

@@ -94,7 +94,7 @@ function computeOutOfSyncDays(
 ): number | null {
   let earliestMs = Infinity;
   for (const change of unreviewedChanges) {
-    const ms = Date.parse(change.completedAt);
+    const ms = Date.parse(change.completedAt ?? change.reportedAt ?? '');
     if (Number.isFinite(ms) && ms < earliestMs) {
       earliestMs = ms;
     }
@@ -155,8 +155,9 @@ async function resolveProjectKey(req: {
 
 async function buildCommandCenterData(
   projectKey: string,
-  now: Date = new Date(),
+  reviewedBay?: WorkstationRecord,
 ): Promise<CommandCenterData> {
+  const now = new Date();
   const plantState = await getPlantState(projectKey);
   if (!plantState?.seeded) {
     return {
@@ -176,12 +177,15 @@ async function buildCommandCenterData(
   const chartData: NearMissChartPoint[] = [];
 
   for (const workstationId of plantState.bays) {
-    const storedRecord = await getWorkstationRecord(workstationId, projectKey);
-    if (!storedRecord) {
-      continue;
+    let record: WorkstationRecord;
+    if (reviewedBay?.workstationId === workstationId) {
+      record = reviewedBay;
+    } else {
+      const storedRecord = await getWorkstationRecord(workstationId, projectKey);
+      if (!storedRecord) continue;
+      record = await hydrateLiveAtlassianSignals(storedRecord);
     }
 
-    const record = await hydrateLiveAtlassianSignals(storedRecord);
     const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(record, now));
     const unreviewedChanges = extractUnreviewedChanges(record);
     const unreviewedMocLabels = unreviewedChanges.map((change) =>
@@ -337,14 +341,14 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
   const pendingBeforeSignOff = extractUnreviewedChanges(hydratedBeforeSignOff);
   const signedOffAt = new Date().toISOString();
 
-  const selectedSet = requestedChangeIds ? new Set(requestedChangeIds) : null;
+  const selectedSet = new Set(requestedChangeIds);
+  const pendingIds = new Set(pendingBeforeSignOff.map((change) => change.id));
   const reviewedChangeIds: string[] = [];
 
   const updatedChanges = hydratedBeforeSignOff.changes.map((change) => {
     const isTargeted =
-      !change.reviewedInSop &&
-      (selectedSet === null ||
-        selectedSet.has(change.id) ||
+      pendingIds.has(change.id) &&
+      (selectedSet.has(change.id) ||
         (change.issueKey ? selectedSet.has(change.issueKey) : false));
     if (isTargeted) {
       reviewedChangeIds.push(change.issueKey ?? change.id);
@@ -384,9 +388,11 @@ resolver.define('recordEhsSignOff', async (req): Promise<RecordEhsSignOffRespons
     signOffHistory: [...(hydratedBeforeSignOff.signOffHistory ?? []), signOffEntry],
   };
 
-  await setWorkstationRecord(updatedRecord);
+  // Finish all fallible searches before committing the review. Reuse the exact bay snapshot reviewed.
+  const commandCenterData = await buildCommandCenterData(projectKey, updatedRecord);
   const evaluation = evaluateWorkstationDrift(toDriftEvaluationInput(updatedRecord));
-  const commandCenterData = await buildCommandCenterData(projectKey);
+  // Keep live near-misses query-backed rather than persisting every page with the review.
+  await setWorkstationRecord({ ...updatedRecord, nearMisses: storedRecord.nearMisses });
 
   return {
     workstationId: updatedRecord.workstationId,

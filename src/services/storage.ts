@@ -15,11 +15,12 @@ export interface NearMissRecord extends NearMissTicket {
   source: 'SEED' | 'EXTERNAL_CMMS' | 'JIRA';
 }
 
-export interface EquipmentChangeRecord extends MocChange {
+export type EquipmentChangeRecord = MocChange & {
   id: string;
   issueKey?: string;
   code?: string;
-}
+  source?: 'JIRA' | 'SEED';
+};
 
 export interface SopDraftRevisionRecord {
   draftId: string;
