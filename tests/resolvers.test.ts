@@ -95,10 +95,19 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
   let jiraIssueSeq = 0;
   let confluencePageSeq = 0;
   let confluenceUnavailable = false;
+  let pageVersion = 1;
+  let failSecondPage = false;
   let allowAdminPermission = true;
   let createdIssuesByKey: Map<
     string,
-    { id: string; key: string; summary: string; labels?: string[]; created: string }
+    {
+      id: string;
+      key: string;
+      summary: string;
+      labels?: string[];
+      created: string;
+      resolutiondate?: string | null;
+    }
   >;
 
   beforeEach(() => {
@@ -108,6 +117,8 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
     jiraIssueSeq = 0;
     confluencePageSeq = 0;
     confluenceUnavailable = false;
+    pageVersion = 1;
+    failSecondPage = false;
     allowAdminPermission = true;
     createdIssuesByKey = new Map();
     vi.clearAllMocks();
@@ -134,11 +145,25 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
         }
 
         if (url === '/rest/api/3/search/jql' && init?.method === 'POST') {
-          const parsed = JSON.parse(init.body ?? '{}') as { jql?: string };
-          const labelMatch = parsed.jql?.match(/labels = "([^"]+)"/);
+          const parsed = JSON.parse(init.body ?? '{}') as {
+            jql: string;
+            maxResults: number;
+            nextPageToken?: string;
+            fields: string[];
+          };
+          const labelMatch = parsed.jql.match(/labels = "([^"]+)"/);
           const bayLabel = labelMatch?.[1];
+          const mocOnly = parsed.jql.includes('labels = "moc-change"');
+          const start = Number(parsed.nextPageToken ?? 0);
+          if (start && failSecondPage) return jsonResponse({}, 503);
           const matched = [...createdIssuesByKey.values()]
             .filter((issue) => !bayLabel || (issue.labels ?? []).includes(bayLabel))
+            .filter((issue) => (issue.labels ?? []).includes('moc-change') === mocOnly)
+            .filter(
+              (issue) =>
+                !parsed.jql.includes('created >= -30d') ||
+                Date.parse(issue.created) >= Date.now() - 30 * 86_400_000,
+            )
             .map((issue) => ({
               id: issue.id,
               key: issue.key,
@@ -146,9 +171,17 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
                 summary: issue.summary,
                 labels: issue.labels,
                 created: issue.created,
+                resolutiondate: parsed.fields.includes('resolutiondate')
+                  ? issue.resolutiondate
+                  : undefined,
               },
             }));
-          return jsonResponse({ issues: matched });
+          const end = start + parsed.maxResults;
+          return jsonResponse({
+            issues: matched.slice(start, end),
+            isLast: end >= matched.length,
+            nextPageToken: end < matched.length ? String(end) : undefined,
+          });
         }
 
         if (url.startsWith('/rest/api/3/issue/') && (!init?.method || init.method === 'GET')) {
@@ -204,7 +237,7 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
             id,
             title: 'Seeded SOP',
             status: 'current',
-            version: { number: 1, createdAt: FIXED_NOW.toISOString() },
+            version: { number: pageVersion, createdAt: new Date().toISOString() },
             body: { storage: { value: '<p>SOP body</p>' } },
             _links: { base: 'https://demo.atlassian.net/wiki', webui: `/spaces/EHS/pages/${id}` },
           });
@@ -362,6 +395,88 @@ describe('SafeLoop UI Kit Resolvers (panel & dashboard)', () => {
     const bay02AfterReset = reset.bays.find((b) => b.workstationId === 'BAY-02-WELD');
     expect(bay02AfterReset?.evaluation.score).toBe(5);
     expect(reset.plantWideRecurrence).toEqual([]);
+  });
+
+  it('keeps edits separate from reviews before and after sign-off', async () => {
+    await invokeDashboard('seedDemoPlant');
+    const workstationId = 'BAY-04-PRESS';
+    pageVersion = 2;
+    const readPanel = () => invokePanel<WorkstationDriftResponse>(
+      'getWorkstationDrift', { workstationId }, { project: { key: 'EHS' } },
+    );
+    expect(await readPanel()).toMatchObject({
+      evaluation: { score: 100, sopAgeDays: 425 },
+      unreviewedChanges: [{ code: 'ENG-412' }],
+    });
+    await expect(invokeDashboard('recordEhsSignOff', { workstationId, note: 'No selection' }))
+      .rejects.toThrow('Select at least one pending equipment change');
+    const signed = await invokeDashboard<RecordEhsSignOffResponse>('recordEhsSignOff', {
+      workstationId, note: 'Reviewed the pump change', changeIds: ['EHS-4'],
+    });
+    expect(signed.evaluation.score).toBe(50);
+    pageVersion = 3;
+    vi.setSystemTime(new Date(FIXED_NOW.getTime() + 2 * 86_400_000));
+    expect(await readPanel()).toMatchObject({
+      sop: { lastReviewedAt: signed.signedOffAt },
+      evaluation: { score: 50, sopAgeDays: 2 },
+      unreviewedChanges: [],
+    });
+  });
+
+  it('finds older pending MoCs on later pages and refuses sign-off on incomplete history', async () => {
+    await invokeDashboard('seedDemoPlant');
+    const workstationId = 'BAY-07-ASSY';
+    const readBay = async () => {
+      const data = await invokeDashboard<CommandCenterData>('getCommandCenterData');
+      return data.bays.find((bay) => bay.workstationId === workstationId);
+    };
+    const daysAgo = (days: number) => new Date(FIXED_NOW.getTime() - days * 86_400_000).toISOString();
+    const change = {
+      labels: [workstationId, 'moc-change'],
+      summary: 'Equipment modification',
+      created: daysAgo(300),
+    };
+    // The SOP was reviewed 210 days ago. These older changes are already covered.
+    for (let id = 100; id < 150; id++) {
+      createdIssuesByKey.set(`EHS-${id}`, {
+        ...change, id: String(id), key: `EHS-${id}`, resolutiondate: daysAgo(220),
+      });
+    }
+    createdIssuesByKey.set('EHS-150', {
+      ...change, id: '150', key: 'EHS-150', resolutiondate: daysAgo(45),
+    });
+    createdIssuesByKey.set('EHS-151', {
+      ...change, id: '151', key: 'EHS-151', created: daysAgo(40), resolutiondate: null,
+    });
+    expect(await readBay()).toMatchObject({
+      outOfSyncDays: 45,
+      evaluation: { unreviewedChangesCount: 2, recentTicketCount: 3, score: 65 },
+      unreviewedChanges: [
+        { issueKey: 'EHS-150', completedAt: daysAgo(45) },
+        { issueKey: 'EHS-151', completedAt: null, reportedAt: daysAgo(40) },
+      ],
+    });
+
+    const payload = { workstationId, note: 'Reviewed both changes', changeIds: ['EHS-150', 'EHS-151'] };
+    failSecondPage = true;
+    await expect(invokeDashboard('recordEhsSignOff', payload)).rejects.toThrow('Jira search failed');
+    // A dashboard refresh failure in another bay must not report failure after writing a sign-off.
+    await expect(invokeDashboard('recordEhsSignOff', {
+      workstationId: 'BAY-04-PRESS', note: 'Review pump', changeIds: ['EHS-4'],
+    })).rejects.toThrow('Jira search failed');
+    failSecondPage = false;
+    const dashboard = await invokeDashboard<CommandCenterData>('getCommandCenterData');
+    expect(dashboard.bays.every((bay) => bay.lastSignOff === null)).toBe(true);
+    expect(await readBay()).toMatchObject({ lastSignOff: null, outOfSyncDays: 45 });
+    await invokeDashboard('recordEhsSignOff', payload);
+    expect(await readBay()).toMatchObject({ unreviewedChanges: [], outOfSyncDays: null });
+
+    // Resolution after sign-off is new evidence. It must not be hidden by the stored issue key.
+    vi.setSystemTime(new Date(FIXED_NOW.getTime() + 2 * 86_400_000));
+    createdIssuesByKey.get('EHS-151')!.resolutiondate = new Date().toISOString();
+    expect(await readBay()).toMatchObject({
+      unreviewedChanges: [{ issueKey: 'EHS-151', completedAt: new Date().toISOString() }],
+    });
   });
 
   it('resolves linked issues, manually labeled issues, and unlinked fallback cleanly in panel', async () => {

@@ -1,16 +1,20 @@
 import {
   evaluateWorkstationDrift,
+  isPendingChange,
   matchKnownMechanism,
   matchKnownMechanismInText,
 } from '../domain/driftEngine';
 import type { DriftEvaluationInput, DriftEvaluationResult } from '../domain/types';
-import { getConfluencePage, searchJiraIssuesByJql } from './atlassianClient';
+import {
+  getConfluencePage,
+  searchJiraIssuesByJql,
+  type JiraSearchResultIssue,
+} from './atlassianClient';
 import {
   getIssueWorkstationMapping,
   getWorkstationRecord,
   toDriftEvaluationInput,
   type EquipmentChangeRecord,
-  type NearMissRecord,
   type WorkstationRecord,
 } from './storage';
 
@@ -54,6 +58,61 @@ function inferMechanismFromJiraIssue(
   return 'unspecified';
 }
 
+function mergeEquipmentChanges(
+  record: WorkstationRecord,
+  issues: JiraSearchResultIssue[],
+  resetAtMs: number,
+): EquipmentChangeRecord[] {
+  const changes = new Map(record.changes.map((c) => [c.issueKey ?? c.id, c]));
+  const lastReviewedMs = new Date(record.sop.lastReviewedAt).getTime();
+  const reviewedAt = new Map<string, number>();
+  for (const entry of record.signOffHistory ?? []) {
+    for (const id of entry.reviewedChangeIds) reviewedAt.set(id, Date.parse(entry.signedOffAt));
+  }
+
+  for (const { key, fields } of issues) {
+    const labels = (fields?.labels ?? []).map((label) => label.toLowerCase());
+    if (!key || !labels.includes('moc-change') || labels.includes('preventive-maintenance')) {
+      continue;
+    }
+    const stored = changes.get(key);
+    // Older demo records have a separate engineering code (e.g. ENG-412) but no source field.
+    if (stored?.source === 'SEED' || (!stored?.source && stored?.code && stored.code !== key)) {
+      continue;
+    }
+
+    const resolved = fields?.resolutiondate;
+    const signalAt = resolved ?? fields?.created;
+    if (!signalAt || !Number.isFinite(Date.parse(signalAt))) {
+      throw new Error(`Missing or invalid Jira change date for ${key}.`);
+    }
+    // Reset only discards demo history. Real MoCs can predate installation.
+    if (labels.includes('safeloop') && Date.parse(signalAt) < resetAtMs) continue;
+
+    // A later resolution is a new signal, even if the original report was reviewed.
+    const signedAt = reviewedAt.get(key);
+    if (
+      stored?.reviewedInSop &&
+      (!resolved || signedAt === undefined || Date.parse(resolved) <= signedAt)
+    ) {
+      continue;
+    }
+
+    const change: EquipmentChangeRecord = {
+      id: key,
+      issueKey: key,
+      code: key,
+      description: fields?.summary ?? '',
+      source: 'JIRA',
+      reviewedInSop: false,
+      ...(resolved ? { completedAt: resolved } : { completedAt: null, reportedAt: signalAt }),
+    };
+    // Keep older history out of the stored workstation and PM work-order links.
+    if (isPendingChange(change, lastReviewedMs)) changes.set(key, change);
+  }
+  return [...changes.values()];
+}
+
 /**
  * Merges live Jira near-miss & MoC issues (via JQL) and Confluence SOP edits
  * onto the stored WorkstationRecord without flattening seeded baseline versions
@@ -62,75 +121,38 @@ function inferMechanismFromJiraIssue(
 export async function hydrateLiveAtlassianSignals(
   record: WorkstationRecord,
 ): Promise<WorkstationRecord> {
-  let nearMisses: NearMissRecord[] = record.nearMisses;
-  let changes: EquipmentChangeRecord[] = record.changes;
-  const resetAtMs = record.resetAt ? Date.parse(record.resetAt) : Number.NaN;
+  const scope = `project = "${record.projectKey}" AND labels = "${record.workstationId}"`;
+  // A failed page must stop the evaluation, especially before a sign-off writes a new baseline.
+  const [recentIssues, equipmentIssues] = await Promise.all([
+    searchJiraIssuesByJql(
+      `${scope} AND labels != "moc-change" AND created >= -30d ORDER BY created DESC, key DESC`,
+    ),
+    searchJiraIssuesByJql(`${scope} AND labels = "moc-change" ORDER BY created DESC, key DESC`),
+  ]);
 
-  try {
-    const jql = `project = "${record.projectKey}" AND labels = "${record.workstationId}" AND created >= -30d ORDER BY created DESC`;
-    const liveIssues = await searchJiraIssuesByJql(jql, 50);
-
-    if (liveIssues.length > 0) {
-      const knownNearMissKeys = new Set(
-        record.nearMisses.map((item) => item.issueKey).filter(Boolean),
-      );
-      const knownMocKeys = new Set(record.changes.map((item) => item.issueKey).filter(Boolean));
-      const mergedNearMisses: NearMissRecord[] = [...record.nearMisses];
-      const mergedChanges: EquipmentChangeRecord[] = [...record.changes];
-
-      for (const issue of liveIssues) {
-        if (!issue.key || knownNearMissKeys.has(issue.key) || knownMocKeys.has(issue.key)) {
-          continue;
-        }
-
-        const createdIso = issue.fields?.created ?? new Date().toISOString();
-        const createdMs = Date.parse(createdIso);
-        if (Number.isFinite(resetAtMs) && Number.isFinite(createdMs) && createdMs < resetAtMs) {
-          continue;
-        }
-
-        const rawLabels = issue.fields?.labels ?? [];
-        const lowerLabels = rawLabels.map((l) => l.toLowerCase());
-        if (lowerLabels.includes('preventive-maintenance')) {
-          continue;
-        }
-
-        const summary = issue.fields?.summary ?? '';
-
-        if (lowerLabels.includes('moc-change')) {
-          mergedChanges.push({
-            id: issue.key,
-            issueKey: issue.key,
-            code: issue.key,
-            description: summary,
-            completedAt: createdIso,
-            reviewedInSop: false,
-          });
-          continue;
-        }
-
-        const hasSeverityFlag =
-          lowerLabels.includes('high-energy') ||
-          lowerLabels.includes('line-stop') ||
-          lowerLabels.includes('e-stop');
-
-        mergedNearMisses.push({
-          id: issue.key,
-          issueKey: issue.key,
-          mechanism: inferMechanismFromJiraIssue(rawLabels, summary, record.workstationId),
-          reportedAt: createdIso,
-          highEnergyOrLineStop: hasSeverityFlag,
-          summary,
-          source: 'JIRA',
-        });
-      }
-
-      nearMisses = mergedNearMisses;
-      changes = mergedChanges;
+  const resetAtMs = record.resetAt ? Date.parse(record.resetAt) : Number.NEGATIVE_INFINITY;
+  const nearMisses = [...record.nearMisses];
+  const knownKeys = new Set([...record.nearMisses, ...record.changes].map((item) => item.issueKey));
+  for (const { key, fields } of recentIssues) {
+    if (!key || knownKeys.has(key) || !fields?.created || Date.parse(fields.created) < resetAtMs) {
+      continue;
     }
-  } catch {
-    // Keep existing KVS records if JQL search fails transiently.
+    const labels = (fields.labels ?? []).map((label) => label.toLowerCase());
+    if (labels.includes('preventive-maintenance') || labels.includes('moc-change')) continue;
+
+    const summary = fields.summary ?? '';
+    nearMisses.push({
+      id: key,
+      issueKey: key,
+      mechanism: inferMechanismFromJiraIssue(labels, summary, record.workstationId),
+      reportedAt: fields.created,
+      highEnergyOrLineStop: labels.some((l) => ['high-energy', 'line-stop', 'e-stop'].includes(l)),
+      summary,
+      source: 'JIRA',
+    });
   }
+
+  const changes = mergeEquipmentChanges(record, equipmentIssues, resetAtMs);
 
   let sop = record.sop;
   let sopBodyHtml = record.sopBodyHtml;
@@ -143,26 +165,14 @@ export async function hydrateLiveAtlassianSignals(
     const livePage = await getConfluencePage(record.sop.pageId);
     if (livePage.available) {
       sopBodyHtml = livePage.data.bodyHtml || sopBodyHtml;
-      const baselineVersion = record.sop.versionNumber;
-      const liveVersion = livePage.data.versionNumber;
-      const hasNewerVersion =
-        typeof liveVersion === 'number' &&
-        typeof baselineVersion === 'number' &&
-        liveVersion > baselineVersion;
-
-      if (hasNewerVersion && livePage.data.lastUpdatedAt) {
-        sop = {
-          ...record.sop,
-          title: livePage.data.title || record.sop.title,
-          lastReviewedAt: livePage.data.lastUpdatedAt,
-          versionNumber: liveVersion,
-        };
-      } else if (livePage.data.title && livePage.data.title !== record.sop.title) {
-        sop = {
-          ...record.sop,
-          title: livePage.data.title,
-        };
-      }
+      // Document edits are independent of the review recorded by recordEhsSignOff.
+      const { title, versionNumber, lastUpdatedAt } = livePage.data;
+      sop = {
+        ...record.sop,
+        ...(title && { title }),
+        ...(versionNumber !== undefined && { versionNumber }),
+        ...(lastUpdatedAt && { lastModifiedAt: lastUpdatedAt }),
+      };
     }
   }
 

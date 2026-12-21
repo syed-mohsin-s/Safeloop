@@ -328,6 +328,7 @@ export async function seedAutoPressDemo(
         id: issueKey,
         issueKey,
         code: changeSpec.code,
+        source: 'SEED',
         description: changeSpec.description,
         completedAt,
         reviewedInSop: false,

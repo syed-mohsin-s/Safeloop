@@ -9,17 +9,21 @@ export interface NearMissTicket {
   highEnergyOrLineStop?: boolean;
 }
 
-export interface MocChange {
+export type MocChange = {
   id?: string;
   description?: string;
-  completedAt: string | Date;
   reviewedInSop?: boolean;
-}
+} & (
+  | { completedAt: string | Date }
+  | { completedAt: null; reportedAt: string }
+);
 
 export interface SopMetadata {
   pageId?: string | null;
   title?: string;
+  /** Formal review baseline. Only a full EHS sign-off advances it after seeding. */
   lastReviewedAt: string | Date;
+  lastModifiedAt?: string;
   versionNumber?: number;
 }
 

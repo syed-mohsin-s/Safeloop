@@ -4,6 +4,7 @@ import type {
   DriftTier,
   Iso45001Clause,
   Iso45001Reference,
+  MocChange,
 } from './types';
 
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -125,6 +126,11 @@ function toTimestampMs(value: string | Date): number {
   return ms;
 }
 
+export function isPendingChange(change: MocChange, lastReviewedMs: number): boolean {
+  const signalAt = change.completedAt === null ? change.reportedAt : change.completedAt;
+  return !change.reviewedInSop && toTimestampMs(signalAt) > lastReviewedMs;
+}
+
 function scoreMechanismCluster(dominantClusterCount: number, recentTicketCount: number): number {
   if (dominantClusterCount >= 3) {
     return 40;
@@ -208,8 +214,8 @@ export function evaluateWorkstationDrift(input: DriftEvaluationInput): DriftEval
   const dominantClusterCount = topEntry ? topEntry[1] : 0;
   const dominantMechanism = topEntry && topEntry[1] >= 2 ? topEntry[0] : null;
 
-  const unreviewedChanges = input.mocChanges.filter(
-    (change) => toTimestampMs(change.completedAt) > sopLastReviewedMs && !change.reviewedInSop,
+  const unreviewedChanges = input.mocChanges.filter((change) =>
+    isPendingChange(change, sopLastReviewedMs),
   );
 
   const sopAgeDays = Math.max(0, Math.floor((nowMs - sopLastReviewedMs) / MS_PER_DAY));

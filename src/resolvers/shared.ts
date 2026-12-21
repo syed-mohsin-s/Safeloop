@@ -1,8 +1,8 @@
+import { isPendingChange } from '../domain/driftEngine';
 import {
   getIssueWorkstationMapping,
   getWorkstationRecord,
   listSeededWorkstationIds,
-  type EquipmentChangeRecord,
   type WorkstationRecord,
 } from '../services/storage';
 
@@ -11,7 +11,8 @@ export interface UnreviewedChangeSummary {
   issueKey: string | null;
   code: string;
   description: string;
-  completedAt: string;
+  completedAt: string | null;
+  reportedAt?: string;
   reviewedInSop: boolean;
 }
 
@@ -32,23 +33,15 @@ export function toIsoTimestamp(value: string | Date): string {
 export function extractUnreviewedChanges(record: WorkstationRecord): UnreviewedChangeSummary[] {
   const sopReviewedMs = Date.parse(toIsoTimestamp(record.sop.lastReviewedAt));
   return record.changes
-    .filter((change: EquipmentChangeRecord) => {
-      if (change.reviewedInSop) {
-        return false;
-      }
-      const completedMs = Date.parse(toIsoTimestamp(change.completedAt));
-      return (
-        Number.isFinite(completedMs) &&
-        Number.isFinite(sopReviewedMs) &&
-        completedMs > sopReviewedMs
-      );
-    })
-    .map((change: EquipmentChangeRecord) => ({
+    .filter((change) => isPendingChange(change, sopReviewedMs))
+    .map((change) => ({
       id: change.id,
       issueKey: change.issueKey ?? null,
       code: change.code ?? change.issueKey ?? change.id,
       description: change.description ?? '',
-      completedAt: toIsoTimestamp(change.completedAt),
+      ...(change.completedAt === null
+        ? { completedAt: null, reportedAt: toIsoTimestamp(change.reportedAt) }
+        : { completedAt: toIsoTimestamp(change.completedAt) }),
       reviewedInSop: Boolean(change.reviewedInSop),
     }));
 }

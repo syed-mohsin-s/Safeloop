@@ -37,6 +37,7 @@ export interface FetchActiveSopResult {
   pageUrl: string | null;
   title: string;
   lastReviewedAt: string;
+  lastModifiedAt: string | null;
   content: string;
   storageMode: StorageMode;
   humanDecisionNotice: string;
@@ -140,7 +141,7 @@ export async function fetchActiveSopAction(
   let content = record.sopBodyHtml;
   let title = record.sop.title ?? `Active SOP (${record.workstationId})`;
   let storageMode: StorageMode = record.storageMode;
-  let lastReviewedAt = formatReviewedTimestamp(record.sop.lastReviewedAt);
+  let lastModifiedAt = record.sop.lastModifiedAt ?? null;
   let pageUrl: string | null = null;
   const pageId = record.sop.pageId ?? null;
 
@@ -151,16 +152,7 @@ export async function fetchActiveSopAction(
       title = livePage.data.title || title;
       storageMode = 'CONFLUENCE';
       pageUrl = livePage.data.pageUrl ?? null;
-      const baselineVersion = record.sop.versionNumber;
-      const liveVersion = livePage.data.versionNumber;
-      if (
-        typeof liveVersion === 'number' &&
-        typeof baselineVersion === 'number' &&
-        liveVersion > baselineVersion &&
-        livePage.data.lastUpdatedAt
-      ) {
-        lastReviewedAt = livePage.data.lastUpdatedAt;
-      }
+      lastModifiedAt = livePage.data.lastUpdatedAt ?? null;
     } else if (livePage.statusCode === 401 || livePage.statusCode === 403) {
       return {
         error: 'CONFLUENCE_FORBIDDEN',
@@ -179,7 +171,8 @@ export async function fetchActiveSopAction(
     pageId,
     pageUrl,
     title,
-    lastReviewedAt,
+    lastReviewedAt: formatReviewedTimestamp(record.sop.lastReviewedAt),
+    lastModifiedAt,
     content,
     storageMode,
     humanDecisionNotice: HUMAN_DECISION_NOTICE,

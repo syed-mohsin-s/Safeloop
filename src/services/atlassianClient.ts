@@ -36,6 +36,7 @@ export interface JiraSearchResultIssue {
     summary?: string;
     labels?: string[];
     created?: string;
+    resolutiondate?: string | null;
   };
 }
 
@@ -236,28 +237,52 @@ export async function linkJiraIssues(
 
 export async function searchJiraIssuesByJql(
   jql: string,
-  maxResults = 25,
+  pageSize = 50,
 ): Promise<JiraSearchResultIssue[]> {
-  const response = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      jql,
-      maxResults,
-      fields: ['summary', 'labels', 'created'],
-    }),
-  });
+  const issues = new Map<string, JiraSearchResultIssue>();
+  const seenTokens = new Set<string>();
+  let nextPageToken: string | undefined;
 
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Jira JQL search failed (${response.status}): ${text}`);
-  }
+  do {
+    const response = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        jql,
+        maxResults: pageSize,
+        fields: ['summary', 'labels', 'created', 'resolutiondate'],
+        nextPageToken,
+      }),
+    });
 
-  const data = (await response.json()) as { issues?: JiraSearchResultIssue[] };
-  return data.issues ?? [];
+    if (!response.ok) {
+      throw new Error(`Jira search failed (${response.status}). Refresh before reviewing changes.`);
+    }
+
+    const page = (await response.json()) as {
+      issues?: JiraSearchResultIssue[];
+      nextPageToken?: string;
+      isLast?: boolean;
+    };
+    if (!Array.isArray(page.issues)) {
+      throw new Error('Jira returned an invalid search page.');
+    }
+    for (const issue of page.issues) {
+      issues.set(issue.key, issue);
+    }
+
+    nextPageToken = page.nextPageToken;
+    if (page.isLast === true) break;
+    if ((!nextPageToken && page.isLast === false) || (nextPageToken && seenTokens.has(nextPageToken))) {
+      throw new Error('Incomplete Jira search. Refresh before reviewing changes.');
+    }
+    if (nextPageToken) seenTokens.add(nextPageToken);
+  } while (nextPageToken);
+
+  return [...issues.values()];
 }
 
 function toUnavailableResult<T>(statusCode: number | undefined, reason: string): ConfluenceProbeResult<T> {
